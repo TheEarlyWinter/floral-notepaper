@@ -963,7 +963,8 @@ input::placeholder {
 }
 .katex .katex-error,
 .katex-error {
-  color: var(--color-danger, #ef4444);
+  /* KaTeX 0.18 错误节点带内联 style="color:#cc0000"，普通规则压不住，必须 !important。 */
+  color: var(--color-danger, #ef4444) !important;
   font-size: 0.85em;
   font-family: var(--font-mono);
 }

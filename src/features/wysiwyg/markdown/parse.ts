@@ -112,7 +112,11 @@ function findBacktickCodeSpans(src: string, start: number, end: number): InlineS
   return spans;
 }
 
-/** 识别 `[[...]]` WikiLink 跨度；落在反引号代码跨度内（或与之重叠）的 `[[...]]` 不算。 */
+/**
+ * 识别 `[[...]]` WikiLink 跨度；落在反引号代码跨度内（或与之重叠）的 `[[...]]` 不算。
+ * 双指针 O(M+K)：wiki 候选与 codeSpans 都按起点升序，候选右移时同步推进
+ * code 指针到首个 `end > spanStart` 的跨度（其后跨度起点更大，不可能重叠）。
+ */
 function findWikiLinkSpans(
   src: string,
   start: number,
@@ -122,12 +126,15 @@ function findWikiLinkSpans(
   const spans: InlineSpanRange[] = [];
   const wikiRe = /\[\[([^\]|\n]+?)(?:\|([^\]\n]*?))?\]\]/g;
   wikiRe.lastIndex = start;
+  let codeIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = wikiRe.exec(src)) !== null) {
     const spanStart = m.index;
     const spanEnd = spanStart + m[0].length;
     if (spanStart >= end) break;
-    if (spanEnd <= end && !codeSpans.some((c) => spanStart < c.end && c.start < spanEnd)) {
+    while (codeIndex < codeSpans.length && codeSpans[codeIndex].end <= spanStart) codeIndex++;
+    const overlapsCode = codeIndex < codeSpans.length && codeSpans[codeIndex].start < spanEnd;
+    if (spanEnd <= end && !overlapsCode) {
       spans.push({ start: spanStart, end: spanEnd });
     }
     if (m[0].length === 0) wikiRe.lastIndex++;
@@ -135,12 +142,56 @@ function findWikiLinkSpans(
   return spans;
 }
 
+/**
+ * 有序区间二分查找（spans 须按起点升序且互不重叠，codeSpans/wikiSpans 均满足）。
+ * `spanOverlapsAny`：找首个 `end > start` 的跨度再判其起点是否 < end，O(log K)。
+ */
 function spanOverlapsAny(start: number, end: number, spans: InlineSpanRange[]): boolean {
-  return spans.some((s) => start < s.end && s.start < end);
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < spans.length && spans[lo].start < end;
 }
 
+/** `isInsideAnySpan`：找最后一个 `start <= pos` 的跨度再判 pos 是否 < 其 end，O(log K)。 */
 function isInsideAnySpan(pos: number, spans: InlineSpanRange[]): boolean {
-  return spans.some((s) => pos >= s.start && pos < s.end);
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].start <= pos) lo = mid + 1;
+    else hi = mid;
+  }
+  const index = lo - 1;
+  return index >= 0 && pos < spans[index].end;
+}
+
+interface CachedInlineSpans {
+  src: string;
+  posMax: number;
+  codeSpans: InlineSpanRange[];
+  wikiSpans: InlineSpanRange[];
+}
+
+/**
+ * 每段 inline 只扫描一次 code/wiki 跨度并按 state 缓存（WeakMap 键隔离、
+ * 随 state 回收；另以 src+posMax 复核防同一 state 对象被复用）。
+ * 旧实现在每个 `$` 位置都全段重扫，含大量 `$`/`[[` 的段落退化为 O(N^2)。
+ */
+const inlineSpansCache = new WeakMap<object, CachedInlineSpans>();
+
+function getInlineSpans(state: { src: string; posMax: number }): CachedInlineSpans {
+  const cached = inlineSpansCache.get(state);
+  if (cached && cached.src === state.src && cached.posMax === state.posMax) return cached;
+  const codeSpans = findBacktickCodeSpans(state.src, 0, state.posMax);
+  const wikiSpans = findWikiLinkSpans(state.src, 0, state.posMax, codeSpans);
+  const entry: CachedInlineSpans = { src: state.src, posMax: state.posMax, codeSpans, wikiSpans };
+  inlineSpansCache.set(state, entry);
+  return entry;
 }
 
 /**
@@ -167,8 +218,8 @@ md.inline.ruler.before("escape", "floral_math", (state, silent) => {
 
   // 边界保护：当前 `$` 若落在有效 WikiLink 跨度或反引号代码跨度内部，直接拒绝，
   // 避免 `[[a|$x$]]` 被先切碎、代码段内的 `$` 被误判为公式定界符。
-  const codeSpans = findBacktickCodeSpans(src, 0, max);
-  const wikiSpans = findWikiLinkSpans(src, 0, max, codeSpans);
+  // 跨度按 state 缓存、每段只扫一次（见 getInlineSpans），不再每个 `$` 全段重扫。
+  const { codeSpans, wikiSpans } = getInlineSpans(state);
   if (isInsideAnySpan(pos, wikiSpans) || isInsideAnySpan(pos, codeSpans)) return false;
 
   // 优先匹配段内 `$$...$$`（可跨软换行）
@@ -518,8 +569,19 @@ function scanMath(text: string): MathSpan[] {
   return spans;
 }
 
-/** 把一段纯文本（markdown-it 的 text token 内容）拆成 text/wikiLink/mathInline 节点列。 */
-function splitInlineText(text: string): ProseMirrorNodeJson[] {
+/**
+ * 把一段纯文本拆成 text/wikiLink/mathInline 节点列。
+ *
+ * `scanMathInText` 默认关闭：`inlineChildrenToNodes` 处理的 text token 来自
+ * markdown-it，其内容已被反转义（如 `\$x\$` 变成字面 `$x$`），真公式已由
+ * `floral_math` 规则提前拆成 floral_math_inline token；若在此对已反转义文本
+ * 二次跑 scanMath，`\$x\$` 会被误判为公式。仅当调用方传入的文本不是
+ * markdown-it 产出（无 floral_math 预处理）时才应开启。
+ */
+function splitInlineText(
+  text: string,
+  options: { scanMathInText?: boolean } = {},
+): ProseMirrorNodeJson[] {
   if (text === "") return [];
   // 先找双链与公式的区间，合并排序后一次切分（互不重叠时优先靠前者；重叠时先到者胜）。
   interface Span {
@@ -543,7 +605,7 @@ function splitInlineText(text: string): ProseMirrorNodeJson[] {
     if (m[0].length === 0) WIKI_RE.lastIndex++;
   }
 
-  for (const s of scanMath(text)) {
+  for (const s of options.scanMathInText ? scanMath(text) : []) {
     if (s.display) {
       const attrs: MathBlockAttrs = { latex: s.latex, raw: s.raw };
       spans.push({
@@ -790,19 +852,12 @@ function tokensToBlockNode(tokens: Token[], rawLines: string[]): ProseMirrorNode
   // 段落（可能是纯 $$...$$ 块级公式）
   if (first.type === "paragraph_open") {
     const inline = tokens.find((t) => t.type === "inline");
-    // 多行 $$ 的两侧文本会被 softbreak 切碎，先在整段纯文本上判定是否独占 $$...$$
-    if (inline?.content != null) {
-      const whole = inline.content;
-      const trimmed = whole.trim();
-      if (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length >= 4) {
-        const latex = trimmed.slice(2, -2);
-        // 保证中间没有第二个 $$（即确实是单个块级公式块而不是两个行内混排）
-        if (!latex.includes("$$")) {
-          const attrs: MathBlockAttrs = { latex, raw: whole };
-          return { type: "mathBlock", attrs: attrs as unknown as Record<string, unknown> };
-        }
-      }
-    }
+    // 不再对整段文本做 `trimmed.startsWith("$$")` 捷径判定：那会绕过
+    // floral_math 的代码跨度/WikiLink/转义闭合保护（`$$a\$$`、含反引号代码的
+    // `$$x `a` x$$`、`$$[[a|$x$]]$$` 都曾被误建成 mathBlock）。统一走
+    // inlineChildrenToNodes：真 display 公式由 floral_math 产出单节点，
+    // 下方「单子节点 display mathInline → mathBlock」分支负责块级化；
+    // 多行 $$ 的 softbreak 也不再是问题（floral_math 在段内整 src 上匹配）。
     const children = inline ? inlineChildrenToNodes(inline.children) : [];
     // 整段恰是一个 display math → mathBlock 顶层块
     if (
@@ -1002,8 +1057,11 @@ function buildList(tokens: Token[], rawLines: string[]): ProseMirrorNodeJson {
   const listType: WysiwygNodeType = isOrdered ? "orderedList" : "bulletList";
   const listNode: ProseMirrorNodeJson = {
     type: listType,
+    // 混合列表降级为普通列表时必须把被剥掉的 `[ ] `/`[x] ` 前缀还回去
+    // （buildListItemView 已把原文存进 taskPrefix），否则任务项改一个字后
+    // 全部勾选标记永久丢失。纯任务列表走上方 taskList 分支，不经此路。
     content: itemViews.map((v) =>
-      v.node.type === "taskItem" ? { ...v.node, type: "listItem" } : v.node,
+      v.node.type === "taskItem" ? restoreTaskPrefixAsListItem(v) : v.node,
     ),
   };
   if (orderedAttrs) listNode.attrs = { ...(orderedAttrs as unknown as Record<string, unknown>) };
@@ -1014,6 +1072,27 @@ interface ListItemView {
   isTask: boolean;
   node: ProseMirrorNodeJson;
   taskAttrs?: TaskItemAttrs;
+  /** 原文任务前缀（如 `[ ] ` / `[X] `，含尾随空白），混合降级时原样还回文本。 */
+  taskPrefix?: string;
+}
+
+/** 把 taskItem 节点降级为普通 listItem 并还回原始 `[ ] ` 前缀文本（混合列表专用）。 */
+function restoreTaskPrefixAsListItem(view: ListItemView): ProseMirrorNodeJson {
+  const children = (view.node.content ?? []).map((child, index) => {
+    if (index !== 0 || child.type !== "paragraph" || !view.taskPrefix) return child;
+    const prefix = view.taskPrefix;
+    const content = child.content ?? [];
+    const first = content[0];
+    const restored =
+      first?.type === "text"
+        ? [{ ...first, text: prefix + (first.text ?? "") }, ...content.slice(1)]
+        : [{ type: "text", text: prefix }, ...content];
+    return { ...child, content: restored };
+  });
+  return {
+    type: "listItem",
+    content: children.length ? children : [{ type: "paragraph", content: [] }],
+  };
 }
 
 function buildListItemView(
@@ -1027,6 +1106,7 @@ function buildListItemView(
   const children: ProseMirrorNodeJson[] = [];
   let isTask = false;
   let taskAttrs: TaskItemAttrs | undefined;
+  let taskPrefix: string | undefined;
   let firstParagraphSeen = false;
 
   let i = 1; // 跳过 list_item_open
@@ -1061,7 +1141,9 @@ function buildListItemView(
                 indent: marker.indent,
                 checkedChar,
               };
-              // 去掉文本里的 [ ] 前缀（保留其后内容）
+              // 去掉文本里的 [ ] 前缀（保留其后内容）；原文存进 taskPrefix，
+              // 混合列表降级为普通列表时由 restoreTaskPrefixAsListItem 还回。
+              taskPrefix = tm[0];
               const rest = firstTextNode.text.slice(tm[0].length);
               const contentArr = child.content ?? [];
               const idx = contentArr.indexOf(firstTextNode);
@@ -1089,6 +1171,7 @@ function buildListItemView(
         content: children.length ? children : [{ type: "paragraph", content: [] }],
       },
       taskAttrs,
+      taskPrefix,
     };
   }
   return {

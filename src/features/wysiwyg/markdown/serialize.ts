@@ -489,7 +489,11 @@ function serializeList(node: ProseMirrorNodeJson, ordered: boolean): string {
     const itemText = serializeListItemContent(item);
     const itemLines = itemText.split("\n");
     const indent = " ".repeat(marker.length + 1);
-    lines.push(`${marker} ${itemLines[0] ?? ""}`);
+    // 混合待办降级为普通列表时，`[ ] ` 前缀留在首个文本节点里，行内转义会把它
+    // 写成 `\[ \]`（重解析不再是待办语义）。列表项首行开头的转义任务前缀
+    // 还原为字面 `[$1]`，其余文本的转义保持不变。
+    const firstLine = (itemLines[0] ?? "").replace(/^\\\[([ xX])\\](\s+|$)/, "[$1]$2");
+    lines.push(`${marker} ${firstLine}`);
     for (let k = 1; k < itemLines.length; k++) {
       lines.push(itemLines[k] === "" ? "" : indent + itemLines[k]);
     }

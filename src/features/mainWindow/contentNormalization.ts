@@ -1,3 +1,5 @@
+import MarkdownIt from "markdown-it";
+
 export interface ContentSaveOptions {
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
@@ -42,48 +44,56 @@ function splitLines(content: string): ContentLine[] {
   return lines;
 }
 
-interface FenceMarker {
-  char: string;
-  length: number;
-  /** 引用块深度：开启围栏行首 `>` 前缀的个数（`> ~~~` 为 1，无前缀为 0）。 */
-  depth: number;
-  /** 围栏符号之后的剩余文本（开启行是 info string，闭合行只能有空白）。 */
-  rest: string;
-}
+/* ------------------------------------------------------------------ */
+/* 围栏识别：改用 markdown-it 块解析（CommonMark 权威口径）              */
+/* ------------------------------------------------------------------ */
 
-type ActiveFence = Pick<FenceMarker, "char" | "length" | "depth">;
+const fenceParser = new MarkdownIt("commonmark");
 
-/**
- * 解析一行可能的围栏行：可选引用前缀 `(?: {0,3}> ?)*` + 至多 3 空格缩进 + 围栏符号 + 其余文本。
- * 同时记录引用深度，闭合围栏必须与开启围栏同深度（裸 `~~~` 不能闭合 `> ~~~`）。
- */
-function parseFenceLine(body: string): FenceMarker | null {
-  const match = /^((?: {0,3}> ?)*) {0,3}(`{3,}|~{3,})(.*)$/.exec(body);
-  if (!match) return null;
-  return {
-    char: match[2][0],
-    length: match[2].length,
-    depth: (match[1].match(/>/g) ?? []).length,
-    rest: match[3],
-  };
-}
-
-/** 开启围栏：反引号围栏的 info string 不得含反引号（CommonMark）；波浪围栏允许任意 info string。 */
-function isOpeningFence(marker: FenceMarker): boolean {
-  return !(marker.char === "`" && marker.rest.includes("`"));
+export interface FencedCodeLineRange {
+  /** 起始逻辑行（含开启围栏行）。 */
+  startLine: number;
+  /** 结束逻辑行（不含），未闭合围栏延伸到 EOF。 */
+  endLine: number;
+  /** 开启围栏符号原文（如 `~~~` / ```` ``` ````），供「EOF 虚拟行」判定闭合用。 */
+  markup: string;
 }
 
 /**
- * 闭合围栏：同字符、同引用深度、长度不小于开启围栏，且围栏后到行尾只能有空格/制表符。
- * 因此 `~~~abc` 绝不能闭合 `~~~` 块，也不能被当作任意文本行放行。
+ * 收集文档内全部围栏代码块的行区间 `[startLine, endLine)`。
+ *
+ * 实现：把 `\r\n` / `\r` 临时映射为 `\n` 后喂给 `MarkdownIt("commonmark")`，
+ * 行号与本地 `splitLines` 严格 1:1 对齐（输出绝不改动原始换行符）。
+ * markdown-it 的 token 流是扁平的：嵌套在 `list_item_open` / `blockquote_open`
+ * 内的 `fence` token 直接出现并带有精确的原始 `map: [startLine, endLine]`，
+ * 因此列表内围栏、引用内围栏、引用隐式退出（`> ~~~` 后跟 `- outside`）、
+ * 伪闭合（`~~~abc` 不能闭合反引号 info string 含反引号不开启等）全部按
+ * CommonMark 块结构判定，无需再手写状态机。
  */
-function isClosingFence(marker: FenceMarker, activeFence: ActiveFence): boolean {
-  return (
-    marker.char === activeFence.char &&
-    marker.depth === activeFence.depth &&
-    marker.length >= activeFence.length &&
-    /^[ \t]*$/.test(marker.rest)
-  );
+export function getFencedCodeLineRanges(content: string): FencedCodeLineRange[] {
+  if (!content) return [];
+  const normalizedLf = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const tokens = fenceParser.parse(normalizedLf, {});
+  const ranges: FencedCodeLineRange[] = [];
+  for (const token of tokens) {
+    if (token.type === "fence" && token.map) {
+      ranges.push({ startLine: token.map[0], endLine: token.map[1], markup: token.markup });
+    }
+  }
+  return ranges;
+}
+
+/**
+ * 判定一行文本是否为指定围栏的闭合行：允许任意缩进/引用前缀，闭合符号须与
+ * 开启符号同字符、长度不小于开启长度，且其后到行尾只能有空白。
+ * 仅供「偏移落在全文 EOF 虚拟行」时区分已闭合 vs 未闭合围栏。
+ */
+function isFenceClosingLine(body: string, markup: string): boolean {
+  const fenceChar = markup[0];
+  if (!fenceChar) return false;
+  const match = /^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(body);
+  if (!match) return false;
+  return match[1][0] === fenceChar && match[1].length >= markup.length;
 }
 
 /**
@@ -99,22 +109,17 @@ export function normalizeContentForSave(content: string, options: ContentSaveOpt
     return content;
   }
 
-  let activeFence: ActiveFence | null = null;
-  const normalizedLines = splitLines(content).map((line) => {
-    const marker = parseFenceLine(line.body);
-    let protectedLine = false;
-    if (activeFence) {
-      protectedLine = true;
-      if (marker && isClosingFence(marker, activeFence)) {
-        activeFence = null;
-      }
-    } else if (marker && isOpeningFence(marker)) {
-      protectedLine = true;
-      activeFence = { char: marker.char, length: marker.length, depth: marker.depth };
+  const lines = splitLines(content);
+  const protectedLines = lines.map(() => false);
+  for (const range of getFencedCodeLineRanges(content)) {
+    for (let lineIndex = range.startLine; lineIndex < range.endLine; lineIndex++) {
+      if (lineIndex >= 0 && lineIndex < lines.length) protectedLines[lineIndex] = true;
     }
+  }
 
+  const normalizedLines = lines.map((line, index) => {
     const body =
-      options.trimTrailingWhitespace && !protectedLine
+      options.trimTrailingWhitespace && !protectedLines[index]
         ? line.body.replace(/[ \t]+$/, "")
         : line.body;
     return body + line.ending;
@@ -137,36 +142,46 @@ export function normalizeContentForSave(content: string, options: ContentSaveOpt
 
 /**
  * 判断偏移所在行是否处于围栏代码块内部（含开启/闭合围栏行本身）。
- * 复用与保存规范化完全相同的严谨围栏状态机：引用深度须一致、反引号开启行
- * info string 含反引号不开启、`~~~abc` 这类伪闭合不结束围栏。
+ * 与保存规范化共用 `getFencedCodeLineRanges` 的 markdown-it 块解析口径。
  * 供列表续行等编辑器逻辑跳过围栏内部使用。
  */
 export function isOffsetInsideFencedCodeBlock(content: string, offset: number): boolean {
+  if (!content) return false;
+  const lines = splitLines(content);
+  if (lines.length === 0) return false;
+
   const target = Math.max(0, Math.min(offset, content.length));
-  let activeFence: ActiveFence | null = null;
+  // 偏移 → 逻辑行：行区间左闭右开（偏移恰等于下一行行首归属下一行）；
+  // 落在全文末尾（== content.length）且文档以换行收尾时归「虚拟行」lines.length。
+  let lineIndex = lines.length;
   let lineStart = 0;
-
-  for (const line of splitLines(content)) {
-    const lineEnd = lineStart + line.body.length + line.ending.length;
-    // 行区间左闭右开：偏移恰等于下一行行首时归属下一行；落到全文 EOF（无尾行）由循环后状态兜底。
-    const isTargetLine = target >= lineStart && target < lineEnd;
-    const marker = parseFenceLine(line.body);
-
-    if (isTargetLine) {
-      if (activeFence) return true;
-      return Boolean(marker && isOpeningFence(marker));
-    }
-
-    if (activeFence) {
-      if (marker && isClosingFence(marker, activeFence)) activeFence = null;
-    } else if (marker && isOpeningFence(marker)) {
-      activeFence = { char: marker.char, length: marker.length, depth: marker.depth };
+  for (let i = 0; i < lines.length; i++) {
+    const lineEnd = lineStart + lines[i].body.length + lines[i].ending.length;
+    if (target < lineEnd) {
+      lineIndex = i;
+      break;
     }
     lineStart = lineEnd;
   }
+  // 无尾换行时 EOF 偏移属于最后一行本身（光标贴在末行行尾）。
+  if (lineIndex === lines.length && lines[lines.length - 1].ending === "") {
+    lineIndex = lines.length - 1;
+  }
 
-  // 偏移落在最后一行换行之后（splitLines 未产生空尾行）时，以 EOF 前的状态为准。
-  return activeFence !== null;
+  for (const range of getFencedCodeLineRanges(content)) {
+    if (lineIndex >= range.startLine && lineIndex < range.endLine) return true;
+    // 虚拟行（最后一个换行之后）：未闭合围栏仍延伸到 EOF，算围栏内；
+    // 已闭合围栏（末行即闭合围栏行）则不算。
+    if (
+      lineIndex === lines.length &&
+      range.endLine === lines.length &&
+      range.startLine < lines.length &&
+      !isFenceClosingLine(lines[lines.length - 1].body, range.markup)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

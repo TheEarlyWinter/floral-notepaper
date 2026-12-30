@@ -115,6 +115,19 @@ describe("computeListContinuation", () => {
     expect(
       computeListContinuation(afterClose, afterClose.length, afterClose.length)?.insertText,
     ).toBe("\n- ");
+
+    // 列表内围栏（markdown-it 块解析）：围栏内不续行，围栏外恢复。
+    const inList = "- ~~~\n  - code\n  ~~~\n- a";
+    expect(
+      computeListContinuation(inList, inList.indexOf("code"), inList.indexOf("code")),
+    ).toBeNull();
+    expect(computeListContinuation(inList, inList.length, inList.length)?.insertText).toBe("\n- ");
+
+    // 引用隐式退出后恢复续行。
+    const implicitExit = "> ~~~\n> code\n- a";
+    expect(
+      computeListContinuation(implicitExit, implicitExit.length, implicitExit.length)?.insertText,
+    ).toBe("\n- ");
   });
 
   test("stops ordered continuation at the nine-digit CommonMark limit", () => {
@@ -140,6 +153,25 @@ describe("computeListContinuation", () => {
       computeListContinuation(justBelowLimit, justBelowLimit.length, justBelowLimit.length)
         ?.insertText,
     ).toBe("\n999999999. ");
+  });
+
+  test("ordered markers with 10+ digits are not lists at all (CommonMark \\d{1,9})", () => {
+    // 识别阶段就不是有序列表：不续行，空行也不退出/不误删。
+    for (const value of [
+      "0000000001. a",
+      "1234567890. ",
+      "1234567890. a",
+      "1000000000. [ ] ",
+      "1000000000. [ ] a",
+      "1000000000) a",
+    ]) {
+      expect(computeListContinuation(value, value.length, value.length), value).toBeNull();
+    }
+    // 9 位含前导零仍是合法有序列表并正常递增。
+    const leadingZeros = "000000001. a";
+    expect(
+      computeListContinuation(leadingZeros, leadingZeros.length, leadingZeros.length)?.insertText,
+    ).toBe("\n2. ");
   });
 });
 

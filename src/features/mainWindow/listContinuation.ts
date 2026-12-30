@@ -11,13 +11,15 @@ export interface TextEditPlan {
   cursorEnd: number;
 }
 
-const TASK_LINE_RE = /^([ \t]*)([-+*]|\d+[.)])[ \t]+\[[ xX]\][ \t]+(.*)$/;
+// CommonMark 有序列表序号最多 9 位（`\d{1,9}`）：10 位及以上的行在识别阶段
+// 就不是有序列表（既不续行、也不因空行退出被误删），任务行同理。
+const TASK_LINE_RE = /^([ \t]*)([-+*]|\d{1,9}[.)])[ \t]+\[[ xX]\][ \t]+(.*)$/;
 const UNORDERED_LINE_RE = /^([ \t]*)([-+*])[ \t]+(.*)$/;
-const ORDERED_LINE_RE = /^([ \t]*)(\d+)([.)])[ \t]+(.*)$/;
+const ORDERED_LINE_RE = /^([ \t]*)(\d{1,9})([.)])[ \t]+(.*)$/;
 const HORIZONTAL_RULE_RE = /^[ \t]*(?:[-*_][ \t]*){3,}$/;
 
 function nextMarkerForTask(marker: string): string {
-  const ordered = marker.match(/^(\d+)([.)])$/);
+  const ordered = marker.match(/^(\d{1,9})([.)])$/);
   if (ordered) {
     return `${Number(ordered[1]) + 1}${ordered[2]}`;
   }
@@ -58,7 +60,7 @@ export function computeListContinuation(
         cursorEnd: lineStart,
       };
     }
-    const orderedMarker = marker.match(/^(\d+)([.)])$/);
+    const orderedMarker = marker.match(/^(\d{1,9})([.)])$/);
     if (orderedMarker && Number(orderedMarker[1]) + 1 > MAX_ORDERED_LIST_NUMBER) return null;
     const insertText = `\n${indent}${nextMarkerForTask(marker)} [ ] `;
     const nextCursor = selectionStart + insertText.length;
@@ -132,7 +134,7 @@ export interface FormatResult {
   cursorEnd: number;
 }
 
-const LEADING_TASK_PREFIX_RE = /^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+\[[ xX]\][ \t]+/;
+const LEADING_TASK_PREFIX_RE = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+\[[ xX]\][ \t]+/;
 const LEADING_UNORDERED_PREFIX_RE = /^([ \t]*)[-+*][ \t]+/;
 
 export function applyTaskListFormat(

@@ -18,8 +18,8 @@
 import { describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 
-import { parseMarkdown } from "./parse";
-import { serializeMarkdown, serializeNodeToMarkdown } from "./serialize";
+import { parseMarkdown, parseMarkdownToDoc } from "./parse";
+import { serializeMarkdown, serializeNodeToMarkdown, serializeWithPrev } from "./serialize";
 import { hashNode, markdownOffsetToBlock, blockToMarkdownOffset } from "./blockMeta";
 import { createHeadlessWysiwygExtensions } from "../extensions";
 
@@ -806,5 +806,112 @@ describe("终审回归：公式边界不跨越代码跨度与 WikiLink", () => {
     expect(maths).toHaveLength(1);
     expect(maths[0].attrs?.latex).toBe("a\\\\");
     expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 12. 二轮终审回归：整段 $$ 捷径移除 + `\$x\$` 不再二次误判（P1-F）      */
+/* ------------------------------------------------------------------ */
+
+describe("二轮终审：整段 $$ 不再绕过 floral_math 边界保护", () => {
+  it("`$$a\\$$` 无真 display 闭合：不建成 mathBlock，由 floral_math 作单美元行内公式（首 $ 为文本）", () => {
+    const md = "$$a\\$$\n";
+    const parsed = parseMarkdown(md);
+    // 旧整段捷径会把它建成 latex=`a\` 的 mathBlock；现统一走 floral_math：
+    // `$$` 无真闭合被拒，第二个 `$` 起作行内公式 `$a\$$`，首 `$` 保留为文本。
+    expect(parsed.doc.content[0].type).toBe("paragraph");
+    const children = parsed.doc.content[0].content ?? [];
+    expect(children[0]).toMatchObject({ type: "text", text: "$" });
+    expect(children.filter((n) => n.type === "mathInline")).toEqual([
+      expect.objectContaining({
+        attrs: expect.objectContaining({ latex: "a\\$", raw: "$a\\$$", display: false }),
+      }),
+    ]);
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("`$$x `a` x$$` 含代码跨度：不是公式，代码仍是 code mark", () => {
+    const md = "$$x `a` x$$\n";
+    const parsed = parseMarkdown(md);
+    const children = parsed.doc.content[0].content ?? [];
+    expect(children.filter((n) => n.type === "mathInline")).toHaveLength(0);
+    expect(
+      children.some(
+        (n) =>
+          n.type === "text" && n.text === "a" && (n.marks ?? []).some((mk) => mk.type === "code"),
+      ),
+    ).toBe(true);
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("`$$[[a|$x$]]$$` 含 WikiLink：不是公式，WikiLink 完整保留", () => {
+    const md = "$$[[a|$x$]]$$\n";
+    const parsed = parseMarkdown(md);
+    const children = parsed.doc.content[0].content ?? [];
+    expect(children.filter((n) => n.type === "mathInline")).toHaveLength(0);
+    const links = children.filter((n) => n.type === "wikiLink");
+    expect(links).toHaveLength(1);
+    expect(links[0].attrs).toMatchObject({ target: "a", label: "$x$", raw: "[[a|$x$]]" });
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("`\\$x\\$` 转义美元：已反转义文本不再被二次扫描成公式", () => {
+    const md = "价格 \\$x\\$ 符号\n";
+    const parsed = parseMarkdown(md);
+    const children = parsed.doc.content[0].content ?? [];
+    expect(children.filter((n) => n.type === "mathInline")).toHaveLength(0);
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("真整段 `$$x$$` 仍由单节点分支建成 mathBlock", () => {
+    const parsed = parseMarkdown("$$x$$\n");
+    expect(parsed.doc.content[0].type).toBe("mathBlock");
+    expect(parsed.doc.content[0].attrs).toMatchObject({ latex: "x", raw: "$$x$$" });
+    expect(serializeMarkdown(parsed.doc)).toBe("$$x$$\n");
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 13. 二轮终审回归：公式解析线性性能 + 混合待办无损（P1-G / P1-H）     */
+/* ------------------------------------------------------------------ */
+
+describe("二轮终审：公式解析性能与混合待办", () => {
+  it("重复 800 次 `$x$ `k` [[w]]` 一次解析远低于 150ms（O(N)，回归 O(N^2) 炸弹）", () => {
+    const md = "$x$ `k` [[w]] ".repeat(800) + "\n";
+    // 先热身一次（模块/正则预热），再计时正式解析。
+    parseMarkdownToDoc(md);
+    const startedAt = performance.now();
+    const doc = parseMarkdownToDoc(md);
+    const elapsedMs = performance.now() - startedAt;
+    expect(elapsedMs).toBeLessThan(150);
+    const maths = (doc.content?.[0].content ?? []).filter((n) => n.type === "mathInline");
+    expect(maths.length).toBe(800);
+  });
+
+  it("混合待办列表编辑普通项后勾选前缀一字不丢", () => {
+    const md = "- [ ] one\n- plain\n- [X] two\n";
+    const parsed = parseMarkdown(md);
+    // 混合（有任务有普通项）降级为普通 bulletList，但前缀须留在文本里。
+    expect(parsed.doc.content[0].type).toBe("bulletList");
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+
+    const doc = JSON.parse(JSON.stringify(parsed.doc));
+    const list = doc.content[0];
+    const secondItemPara = list.content[1].content[0];
+    expect(secondItemPara.content[0].text).toBe("plain");
+    secondItemPara.content[0].text = "plain!";
+    const out = serializeWithPrev(doc, parsed.blocks);
+    expect(out).toBe("- [ ] one\n- plain!\n- [X] two\n");
+  });
+
+  it("改混合列表中任务项文本时其余任务前缀也不丢", () => {
+    const md = "- [ ] one\n- plain\n- [x] two\n";
+    const parsed = parseMarkdown(md);
+    const doc = JSON.parse(JSON.stringify(parsed.doc));
+    const firstPara = doc.content[0].content[0].content[0];
+    // 模拟在该项末尾继续输入一个字（文本节点保留 `[ ] ` 前缀整体）。
+    firstPara.content[0].text += "!";
+    const out = serializeWithPrev(doc, parsed.blocks);
+    expect(out).toBe("- [ ] one!\n- plain\n- [x] two\n");
   });
 });

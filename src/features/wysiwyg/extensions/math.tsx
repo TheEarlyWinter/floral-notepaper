@@ -34,10 +34,42 @@ function renderMathHtml(latex: string, display: boolean): string | null {
       throwOnError: false,
       strict: false,
       displayMode: display,
+      // KaTeX 0.18 错误节点自带内联 style="color:#cc0000"，普通 CSS 压不住；
+      // 从源头把 errorColor 设为主题危险色（CSS 侧另有 !important 双保险）。
+      errorColor: "var(--color-danger, #c45c4a)",
     });
   } catch {
     return null;
   }
+}
+
+/**
+ * 单 `$` 输入规则前置守卫（打 `$$...$$` / `[[a|$x$]]` 时防止被单 `$` 抢先拆碎）：
+ * - 匹配前一个字符是 `$`：逐字打 `$$a$$` 时收尾 `$` 到来前，单 $ 规则会在
+ *   第二个 `$` 处抢先吃成 `$` + mathInline(a) + `$`；
+ * - 匹配前一个字符是 `\`：`\$x$` 的开定界被转义，不应成公式；
+ * - 当前位置到行首处于未闭合的 `[[` 内：`[[a|$x$]]` 的内层 `$x$` 不应触发。
+ * 返回阻挡原因（null = 放行），供规则 handler 与单测共用同一口径。
+ */
+export type SingleDollarMathInputBlockReason =
+  | "after-dollar"
+  | "after-backslash"
+  | "inside-wiki-link";
+
+export function getSingleDollarMathInputBlockReason(
+  textBeforeMatch: string,
+): SingleDollarMathInputBlockReason | null {
+  const prevChar = textBeforeMatch[textBeforeMatch.length - 1];
+  if (prevChar === "$") return "after-dollar";
+  if (prevChar === "\\") return "after-backslash";
+  const lineStart = textBeforeMatch.lastIndexOf("\n") + 1;
+  const lineBefore = textBeforeMatch.slice(lineStart);
+  if (lineBefore.lastIndexOf("[[") > lineBefore.lastIndexOf("]]")) return "inside-wiki-link";
+  return null;
+}
+
+export function shouldApplySingleDollarMathInputRule(textBeforeMatch: string): boolean {
+  return getSingleDollarMathInputBlockReason(textBeforeMatch) === null;
 }
 
 function buildInlineRaw(latex: string): string {
@@ -610,22 +642,8 @@ export const MathInline = Node.create<MathExtensionOptions>({
 
   addInputRules() {
     return [
-      // $...$ 紧贴边界（与 remark-math / parse.ts scanMath 同口径）。
-      // 开 $ 后紧跟非空白非 $；闭 $ 前为非空白；中间不跨行；含空格+数字的价格场景排除。
-      new InputRule({
-        find: /\$([^\s$][^$\n]*?[^\s$])\$|\$([^\s$])\$/,
-        handler: ({ range, match, chain }) => {
-          const latex = match[1] ?? match[2] ?? "";
-          if (!latex) return;
-          chain()
-            .deleteRange(range)
-            .insertContent({
-              type: "mathInline",
-              attrs: { latex, raw: buildInlineRaw(latex), display: false },
-            })
-            .run();
-        },
-      }),
+      // $$...$$ 必须排在单 $ 规则之前：逐字打 $$a$$ 时在收尾的第二 `$` 到来点，
+      // display 规则优先命中整段，单 $ 规则不会抢先在第二个 `$` 处拆碎。
       // $$...$$ 行内形态 → 同样建成 mathInline(display)，与 parse.ts 的处理对齐；
       // 独占段落的 $$...$$ 由 parse 层建成 mathBlock，这里只兜底行内插入。
       new InputRule({
@@ -638,6 +656,25 @@ export const MathInline = Node.create<MathExtensionOptions>({
             .insertContent({
               type: "mathInline",
               attrs: { latex, raw: `$$${latex}$$`, display: true },
+            })
+            .run();
+        },
+      }),
+      // $...$ 紧贴边界（与 remark-math / parse.ts scanMath 同口径）。
+      // 开 $ 后紧跟非空白非 $；闭 $ 前为非空白；中间不跨行；含空格+数字的价格场景排除。
+      // 前置守卫见 shouldApplySingleDollarMathInputRule（前字符 $/\、未闭合 [[ 内均不触发）。
+      new InputRule({
+        find: /\$([^\s$][^$\n]*?[^\s$])\$|\$([^\s$])\$/,
+        handler: ({ range, match, state, chain }) => {
+          const latex = match[1] ?? match[2] ?? "";
+          if (!latex) return;
+          const textBeforeMatch = state.doc.textBetween(0, range.from, "\n", "\n");
+          if (!shouldApplySingleDollarMathInputRule(textBeforeMatch)) return;
+          chain()
+            .deleteRange(range)
+            .insertContent({
+              type: "mathInline",
+              attrs: { latex, raw: buildInlineRaw(latex), display: false },
             })
             .run();
         },

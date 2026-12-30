@@ -251,7 +251,7 @@ interface UseMainWindowSyncOptions {
   handleSelectNoteRef: MutableRefObject<(id: string) => Promise<boolean>>;
   selectedExternalFile: ExternalFile | null;
   setIsLoading: (loading: boolean) => void;
-  setSettingsConfig: (config: AppConfig | null) => void;
+  setSettingsConfig: Dispatch<SetStateAction<AppConfig | null>>;
   setSavedDataDir: (dir: string | null) => void;
   setViewMode: (mode: ViewMode) => void;
   setNotes: Dispatch<SetStateAction<NoteMetadata[]>>;
@@ -401,10 +401,20 @@ export function useMainWindowSync({
     takeStartupFile,
   ]);
 
-  // config-changed：只有 defaultViewMode 相对上次应用值真的发生变化（或首次初始化）才切换视图，
+  // config-changed：先把 payload（过滤 undefined）合并进主窗口 settingsConfig，
+  // 再按需切换视图。合并不可省略——否则便签改的 surfaceFontSize 等字段主窗口
+  // 不知道，之后主窗口再改主题/字体时整份回写会把旧字号写回覆盖。
+  // 视图切换仍只有在 defaultViewMode 相对上次应用值真的变化（或首次初始化）时发生，
   // 防止在源码等模式下修改字号、主题等其它设置时被强行弹回默认视图。
   useEffect(() => {
     const unlisten = listen<AppConfig>("config-changed", (event) => {
+      const payload = (event.payload ?? {}) as Partial<AppConfig>;
+      const definedFields = Object.fromEntries(
+        Object.entries(payload).filter(([, value]) => value !== undefined),
+      ) as Partial<AppConfig>;
+      setSettingsConfig((prev) =>
+        prev ? { ...prev, ...definedFields } : (event.payload as AppConfig),
+      );
       const nextViewMode = resolveConfigChangedViewMode(
         appliedDefaultViewModeRef.current,
         event.payload?.defaultViewMode,
@@ -416,7 +426,7 @@ export function useMainWindowSync({
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [setViewMode]);
+  }, [setSettingsConfig, setViewMode]);
 
   useEffect(() => {
     const unlisten = listen("notes-changed", () => {

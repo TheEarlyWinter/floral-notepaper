@@ -135,11 +135,16 @@ const sanitizeSchema = {
     abbr: ["title"],
   },
 };
-const rehypePluginsDefault = [rehypeKatex, rehypeSlug, rehypeTaskLists];
+// KaTeX 错误色从源头注入主题变量（0.18 错误节点自带内联 color，CSS 侧另有 !important）。
+const katexPlugin: [typeof rehypeKatex, { errorColor: string }] = [
+  rehypeKatex,
+  { errorColor: "var(--color-danger, #c45c4a)" },
+];
+const rehypePluginsDefault = [katexPlugin, rehypeSlug, rehypeTaskLists];
 const rehypePluginsWithHtml = [
   rehypeRaw,
   [rehypeSanitize, sanitizeSchema],
-  rehypeKatex,
+  katexPlugin,
   rehypeSlug,
   rehypeTaskLists,
 ] as Parameters<typeof Markdown>[0]["rehypePlugins"];

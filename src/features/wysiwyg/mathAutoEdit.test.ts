@@ -17,13 +17,17 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   MATH_PLACEHOLDER_LATEX,
+  MathInline,
   buildBlockRaw,
   buildInlineRaw,
   clearMathAutoEdit,
   deleteMathNodeAt,
   findInsertedMathPos,
+  getSingleDollarMathInputBlockReason,
   mathLatexFromSelectionText,
+  renderMathHtml,
   requestMathAutoEdit,
+  shouldApplySingleDollarMathInputRule,
   shouldAutoEditMath,
   subscribeMathAutoEdit,
 } from "./extensions/math";
@@ -482,5 +486,50 @@ describe("公式提交口径", () => {
     expect(editor.state.doc.firstChild?.attrs.latex).toBe("\\Box");
     const trimmed = "  \\int_0^1 f(x) dx  ".trim();
     expect(buildBlockRaw(trimmed)).toBe("$$\n\\int_0^1 f(x) dx\n$$");
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 5. 二轮终审：输入规则顺序与单 $ 前置守卫（P1-F）+ KaTeX 错误色（P2-B） */
+/* ------------------------------------------------------------------ */
+
+describe("二轮终审：math 输入规则守卫", () => {
+  it("$$...$$ 规则排在单 $ 规则之前（逐字打 $$a$$ 不被单 $ 拆碎）", () => {
+    const config = (MathInline as unknown as { config: Record<string, unknown> }).config;
+    const addInputRules = config.addInputRules as (this: unknown) => Array<{ find: RegExp }>;
+    const rules = addInputRules.call({});
+    expect(rules).toHaveLength(2);
+    expect(rules[0].find.source).toContain("\\$\\$");
+    expect(rules[1].find.source.startsWith("\\$\\$")).toBe(false);
+  });
+
+  it("逐字打 `$$a$$`：第二个 $ 处的单 $ 匹配被前字符 $ 守卫阻挡", () => {
+    // 输入 `$$a$` 时单 $ 规则在 index 1 的候选 `$a$`：其前字符为 `$`。
+    expect(getSingleDollarMathInputBlockReason("$")).toBe("after-dollar");
+    expect(shouldApplySingleDollarMathInputRule("$")).toBe(false);
+    expect(shouldApplySingleDollarMathInputRule("x $")).toBe(false);
+  });
+
+  it("`\\$x\\$`：开定界前是反斜杠，不触发单 $ 规则", () => {
+    expect(getSingleDollarMathInputBlockReason("\\")).toBe("after-backslash");
+    expect(shouldApplySingleDollarMathInputRule("价格 \\")).toBe(false);
+  });
+
+  it("逐字打 `[[a|$x$]]`：未闭合 [[ 内的 $x$ 不触发单 $ 规则", () => {
+    expect(getSingleDollarMathInputBlockReason("[[a|")).toBe("inside-wiki-link");
+    expect(shouldApplySingleDollarMathInputRule("前文 [[目标|")).toBe(false);
+    // WikiLink 已闭合后回正常口径；普通行首/行内单 $ 放行。
+    expect(getSingleDollarMathInputBlockReason("[[a]] ")).toBeNull();
+    expect(shouldApplySingleDollarMathInputRule("[[a]] ")).toBe(true);
+    expect(shouldApplySingleDollarMathInputRule("")).toBe(true);
+    expect(shouldApplySingleDollarMathInputRule("前文 ")).toBe(true);
+    // 守卫只看当前行：上一行未闭合的 [[ 不影响下一行。
+    expect(shouldApplySingleDollarMathInputRule("[[a\n")).toBe(true);
+  });
+
+  it("非法公式的 KaTeX 错误节点使用主题危险色（errorColor 源头注入）", () => {
+    const html = renderMathHtml("\\frac{", false);
+    expect(html).toContain("katex-error");
+    expect(html).toContain("var(--color-danger, #c45c4a)");
   });
 });

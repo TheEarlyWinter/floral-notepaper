@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  getFencedCodeLineRanges,
   isEquivalentAfterSaveNormalization,
   isOffsetInsideFencedCodeBlock,
   normalizeContentForSave,
@@ -73,15 +74,45 @@ describe("content normalization", () => {
     expect(normalizeContentForSave(source, enabled)).toBe("~~~\n~~~abc\nx  \n~~~\nplain\n");
   });
 
-  test("protects fenced code inside blockquotes and requires matching quote depth to close", () => {
+  test("protects fenced code inside blockquotes (markdown-it block parsing)", () => {
     expect(normalizeContentForSave("> ~~~\n> x  \n> ~~~\nplain  \n", enabled)).toBe(
       "> ~~~\n> x  \n> ~~~\nplain\n",
     );
-    // 裸 `~~~`（深度 0）不能闭合 `> ~~~`（深度 1）：其后各行仍在围栏内受保护。
+    // CommonMark 块结构：裸 `~~~` 行先让引用块隐式退出，随后它自己开启一个
+    // 顶层围栏并延伸到 EOF（未闭合），故其后各行（含 plain）仍受保护。
     const mismatched = "> ~~~\n> x  \n~~~\ny  \n> ~~~\nplain  \n";
-    expect(normalizeContentForSave(mismatched, enabled)).toBe(
-      "> ~~~\n> x  \n~~~\ny  \n> ~~~\nplain\n",
+    expect(normalizeContentForSave(mismatched, enabled)).toBe(mismatched);
+  });
+
+  test("protects fenced code inside list items, outside lines are trimmed", () => {
+    const source = "- ~~~\n  - code   \n  ~~~\n- outside  ";
+    expect(normalizeContentForSave(source, enabled)).toBe("- ~~~\n  - code   \n  ~~~\n- outside\n");
+  });
+
+  test("blockquote fence exits implicitly when a non-quote line follows", () => {
+    const source = "> ~~~\n> code  \n- outside  ";
+    expect(normalizeContentForSave(source, enabled)).toBe("> ~~~\n> code  \n- outside\n");
+  });
+
+  test("CRLF and CR line endings are preserved while fence lines stay protected", () => {
+    expect(normalizeContentForSave("~~~\r\ncode  \r\n~~~\r\nplain  \r\n", enabled)).toBe(
+      "~~~\r\ncode  \r\n~~~\r\nplain\r\n",
     );
+    expect(normalizeContentForSave("~~~\rcode  \r~~~\rplain  \r", enabled)).toBe(
+      "~~~\rcode  \r~~~\rplain\r",
+    );
+  });
+
+  test("getFencedCodeLineRanges reports markdown-it fence ranges", () => {
+    const rangesOf = (content: string) =>
+      getFencedCodeLineRanges(content).map((r) => [r.startLine, r.endLine]);
+    expect(rangesOf("- ~~~\n  - code   \n  ~~~\n- outside  ")).toEqual([[0, 3]]);
+    expect(rangesOf("> ~~~\n> code\n- outside")).toEqual([[0, 2]]);
+    expect(rangesOf("~~~\n~~~abc\nx  \n~~~")).toEqual([[0, 4]]);
+    expect(rangesOf("```a`b  \nplain  ")).toEqual([]);
+    expect(rangesOf("~~~\ncode  ")).toEqual([[0, 2]]);
+    expect(rangesOf("~~~\r\ncode  \r\n~~~\r\nplain  ")).toEqual([[0, 3]]);
+    expect(rangesOf("~~~\rcode\r~~~\rplain")).toEqual([[0, 3]]);
   });
 
   test("a backtick fence whose info string contains a backtick does not open a fence", () => {
@@ -117,6 +148,23 @@ describe("content normalization", () => {
     const quoted = "> ~~~\n> code\n> ~~~\nplain";
     expect(isOffsetInsideFencedCodeBlock(quoted, quoted.indexOf("code"))).toBe(true);
     expect(isOffsetInsideFencedCodeBlock(quoted, quoted.indexOf("plain"))).toBe(false);
+    // 列表内围栏：围栏内行在内部、外行在外部。
+    const listed = "- ~~~\n  - code   \n  ~~~\n- outside  ";
+    expect(isOffsetInsideFencedCodeBlock(listed, listed.indexOf("code"))).toBe(true);
+    expect(isOffsetInsideFencedCodeBlock(listed, listed.indexOf("outside"))).toBe(false);
+    // 引用隐式退出：`- outside` 已在引用/围栏之外。
+    const implicitExit = "> ~~~\n> code\n- outside";
+    expect(isOffsetInsideFencedCodeBlock(implicitExit, implicitExit.indexOf("code"))).toBe(true);
+    expect(isOffsetInsideFencedCodeBlock(implicitExit, implicitExit.indexOf("outside"))).toBe(
+      false,
+    );
+    // CRLF/CR 文档行号与 LF 严格对齐。
+    const crlf = "~~~\r\ncode\r\n~~~\r\nplain";
+    expect(isOffsetInsideFencedCodeBlock(crlf, crlf.indexOf("code"))).toBe(true);
+    expect(isOffsetInsideFencedCodeBlock(crlf, crlf.indexOf("plain"))).toBe(false);
+    const cr = "~~~\rcode\r~~~\rplain";
+    expect(isOffsetInsideFencedCodeBlock(cr, cr.indexOf("code"))).toBe(true);
+    expect(isOffsetInsideFencedCodeBlock(cr, cr.indexOf("plain"))).toBe(false);
   });
 
   test("resolves options with opt-in defaults", () => {
