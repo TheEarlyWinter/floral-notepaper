@@ -466,7 +466,7 @@ impl NoteStore {
         if let Err(error) = crate::services::db::init_db(new_data_dir) {
             eprintln!("[花笺] 新数据目录 SQLite 初始化失败，将使用回退搜索: {error}");
         }
-        let new_metadata = new_store.load_metadata()?;
+        let new_metadata = new_store.load_metadata_locked()?;
         if let Err(error) = new_store.rebuild_derived_indexes(&new_metadata) {
             crate::services::db::close_db(new_data_dir);
             return Err(AppError::new(
@@ -550,7 +550,7 @@ impl NoteStore {
             if let Err(error) = crate::services::db::init_db(&self.data_dir) {
                 eprintln!("[花笺] 重定位目标 SQLite 初始化失败，将使用回退搜索: {error}");
             }
-            let metadata = self.load_metadata()?;
+            let metadata = self.load_metadata_locked()?;
             self.rebuild_derived_indexes(&metadata)?;
             Ok(())
         })();

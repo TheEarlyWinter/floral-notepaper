@@ -23,9 +23,118 @@ const CORRUPT_METADATA_BACKUP_KEEP: usize = 5;
 static METADATA_MUTATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// 元数据写锁的持有凭证：进程内互斥 + 跨进程文件锁，析构时自动释放。
-pub(super) struct MetadataLockGuard {
+pub(crate) struct MetadataLockGuard {
     _process: MutexGuard<'static, ()>,
     _file: fs::File,
+}
+
+/// 供非 NoteStore 的本地落盘路径（WebDAV/Git 同步）复用同一把元数据写锁。
+/// 始终在 `.sync-run.lock` 之后获取，绝不在已持本锁时反向获取同步运行锁或重入。
+pub(crate) fn lock_metadata_mutation_for_dir(
+    data_dir: &Path,
+) -> Result<MetadataLockGuard, AppError> {
+    let process = METADATA_MUTATION_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| AppError::new("metadataLock", "笔记存储锁已中毒，请重启应用后重试"))?;
+    let lock_path = data_dir.join("metadata.json.lock");
+    fs::create_dir_all(data_dir)?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|error| AppError::new("metadataLock", format!("无法打开存储锁文件: {error}")))?;
+    file.lock_exclusive()
+        .map_err(|error| AppError::new("metadataLock", format!("获取存储锁失败: {error}")))?;
+    Ok(MetadataLockGuard {
+        _process: process,
+        _file: file,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PublishOutcome {
+    Published,
+    AlreadyExists,
+}
+
+fn is_hard_link_unsupported(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported
+        // Windows ERROR_NOT_SUPPORTED / ERROR_INVALID_FUNCTION，Linux EPERM
+        || matches!(error.raw_os_error(), Some(50) | Some(1))
+}
+
+/// 同目录临时文件落盘（write_all + sync_all）后原子无覆盖发布到目标路径。
+/// 任何结果下临时文件都会被清理；目标已存在时返回 AlreadyExists 且不动原文件。
+pub(super) fn publish_file_atomically_no_overwrite(
+    target_path: &Path,
+    bytes: &[u8],
+) -> io::Result<PublishOutcome> {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let tmp_path = parent.join(format!(".tmp-{}", Uuid::new_v4()));
+    let result = (|| -> io::Result<PublishOutcome> {
+        {
+            let mut temp_file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp_path)?;
+            temp_file.write_all(bytes)?;
+            temp_file.sync_all()?;
+        }
+        match fs::hard_link(&tmp_path, target_path) {
+            Ok(()) => Ok(PublishOutcome::Published),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Ok(PublishOutcome::AlreadyExists)
+            }
+            Err(error) if is_hard_link_unsupported(&error) => {
+                // 文件系统不支持硬链接（如 FAT/exFAT）：退回到 create_new 排他创建，
+                // 写完 fsync；中途失败时只清理本次新建的未完成目标文件。
+                match fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(target_path)
+                {
+                    Ok(mut file) => {
+                        if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+                            drop(file);
+                            let _ = fs::remove_file(target_path);
+                            return Err(error);
+                        }
+                        Ok(PublishOutcome::Published)
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        Ok(PublishOutcome::AlreadyExists)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    })();
+    let _ = fs::remove_file(&tmp_path);
+    result
+}
+
+fn other_note_owns_file(
+    notes: &[NoteMetadata],
+    note_id: &str,
+    category: &str,
+    file_name: &str,
+) -> bool {
+    notes.iter().any(|other| {
+        other.id != note_id && other.category == category && other.file_name == file_name
+    })
+}
+
+fn find_metadata_in(metadata: &MetadataFile, id: &str) -> Result<NoteMetadata, AppError> {
+    validate_note_id(id)?;
+    metadata
+        .notes
+        .iter()
+        .find(|note| note.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::note_not_found(id))
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +169,7 @@ impl NoteStore {
 
     pub fn list_notes(&self) -> Result<Vec<NoteMetadata>, AppError> {
         self.ensure_storage()?;
-        let mut metadata = self.load_metadata()?.notes;
+        let mut metadata = self.load_metadata_for_read()?.notes;
         metadata.retain(|note| {
             self.note_path_in_category(&note.file_name, &note.category)
                 .map(|path| path.exists())
@@ -71,28 +180,45 @@ impl NoteStore {
     }
 
     pub fn read_note(&self, id: &str) -> Result<Note, AppError> {
+        validate_note_id(id)?;
         self.ensure_storage()?;
-        self.read_note_unlocked(id)
+        let metadata = self.load_metadata_for_read()?;
+        let note_metadata = find_metadata_in(&metadata, id)?;
+        match self.read_note_file(&note_metadata) {
+            Ok(note) => Ok(note),
+            Err(error) if error.code == "io" => {
+                // 文件在锁外短暂缺失/被替换时，在锁内重读一次一致的元数据与文件
+                let _lock = self.lock_metadata_mutation()?;
+                self.ensure_storage_locked()?;
+                self.read_note_unlocked(id)
+            }
+            Err(error) => Err(error),
+        }
     }
 
-    /// 调用方必须已经持有元数据写锁（或已通过 ensure_storage 完成初始化）。
-    pub(super) fn read_note_unlocked(&self, id: &str) -> Result<Note, AppError> {
-        let metadata = self.find_metadata(id)?;
+    fn read_note_file(&self, metadata: &NoteMetadata) -> Result<Note, AppError> {
         let content = fs::read_to_string(
             self.note_path_in_category(&metadata.file_name, &metadata.category)?,
         )?;
         Ok(Note {
-            id: metadata.id,
-            title: metadata.title,
-            file_name: metadata.file_name,
-            category: metadata.category,
+            id: metadata.id.clone(),
+            title: metadata.title.clone(),
+            file_name: metadata.file_name.clone(),
+            category: metadata.category.clone(),
             created_at: metadata.created_at,
             updated_at: metadata.updated_at,
             word_count: metadata.word_count,
             content,
-            tags: metadata.tags,
+            tags: metadata.tags.clone(),
             pinned: metadata.pinned,
         })
+    }
+
+    /// 调用方必须已经持有元数据写锁。
+    pub(super) fn read_note_unlocked(&self, id: &str) -> Result<Note, AppError> {
+        let metadata = self.load_metadata_locked()?;
+        let note_metadata = find_metadata_in(&metadata, id)?;
+        self.read_note_file(&note_metadata)
     }
 
     pub fn create_note(&self, request: SaveNoteRequest) -> Result<Note, AppError> {
@@ -102,6 +228,8 @@ impl NoteStore {
 
     fn create_note_unlocked(&self, request: SaveNoteRequest) -> Result<Note, AppError> {
         self.ensure_storage_locked()?;
+        let mut metadata_file = self.load_metadata_locked()?;
+        let fts_was_current = self.fts_is_current_for_metadata(&metadata_file);
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();
         let file_name = file_name_for(&id, &request.title, &request.content);
@@ -127,7 +255,6 @@ impl NoteStore {
         };
 
         fs::write(&note_path, &request.content)?;
-        let mut metadata_file = self.load_metadata()?;
         metadata_file.notes.push(metadata.clone());
         self.save_metadata(&metadata_file)?;
 
@@ -144,7 +271,9 @@ impl NoteStore {
             pinned: metadata.pinned,
         };
         let _ = crate::services::library::ensure_daily_backup(&self.data_dir);
-        self.update_fts_after_mutation(&metadata_file, &[&created], &[]);
+        if fts_was_current {
+            self.update_fts_after_mutation(&metadata_file, &[&created], &[]);
+        }
         Ok(created)
     }
 
@@ -160,15 +289,16 @@ impl NoteStore {
     ) -> Result<Note, AppError> {
         validate_note_id(id)?;
         self.ensure_storage_locked()?;
-        let mut metadata_file = self.load_metadata()?;
-        let note = metadata_file
+        let mut metadata_file = self.load_metadata_locked()?;
+        let fts_was_current = self.fts_is_current_for_metadata(&metadata_file);
+        let note_index = metadata_file
             .notes
-            .iter_mut()
-            .find(|note| note.id == id)
+            .iter()
+            .position(|note| note.id == id)
             .ok_or_else(|| AppError::note_not_found(id))?;
 
-        let old_file_name = note.file_name.clone();
-        let old_category = note.category.clone();
+        let old_file_name = metadata_file.notes[note_index].file_name.clone();
+        let old_category = metadata_file.notes[note_index].category.clone();
         let untitled = request.title.trim().is_empty();
         // 无标题笔记只在新建时、或文件名仍是裸 `{id}.md` 且正文首次出现有效首行时
         // 自动取名。后续继续编辑首行保持现有文件名，避免 WebDAV/Git 同步高频 rename。
@@ -197,11 +327,64 @@ impl NoteStore {
         } else {
             None
         };
-        fs::write(&new_path, &request.content)?;
 
+        let mut effective_file_name = new_file_name.clone();
+        let mut effective_category = new_category.clone();
+        let mut effective_path = new_path.clone();
+        let mut published_new_path = false;
+
+        if new_path != old_path {
+            if auto_renamed_from_bare {
+                // P0-A：自动命名目标只要已被其他笔记 metadata 占有，或磁盘上已有同名文件
+                // （无论内容是否相同），都绝不覆盖：保持原裸文件名原位保存新正文。
+                let mut blocked =
+                    other_note_owns_file(&metadata_file.notes, id, &new_category, &new_file_name);
+                if !blocked {
+                    match publish_file_atomically_no_overwrite(
+                        &new_path,
+                        request.content.as_bytes(),
+                    )? {
+                        PublishOutcome::Published => published_new_path = true,
+                        PublishOutcome::AlreadyExists => blocked = true,
+                    }
+                }
+                if blocked {
+                    eprintln!(
+                        "[花笺] 自动命名目标已被占用，保留原文件名保存新正文: {}",
+                        new_path.display()
+                    );
+                    effective_file_name = old_file_name.clone();
+                    effective_category = old_category.clone();
+                    effective_path = old_path.clone();
+                }
+            } else {
+                if other_note_owns_file(&metadata_file.notes, id, &new_category, &new_file_name) {
+                    return Err(AppError::new(
+                        "noteFileConflict",
+                        format!("目标笔记文件已被另一篇笔记占用: {new_file_name}"),
+                    ));
+                }
+                match publish_file_atomically_no_overwrite(&new_path, request.content.as_bytes())? {
+                    PublishOutcome::Published => published_new_path = true,
+                    PublishOutcome::AlreadyExists => {
+                        return Err(AppError::new(
+                            "noteFileConflict",
+                            format!("目标笔记文件已存在，拒绝覆盖: {new_file_name}"),
+                        ));
+                    }
+                }
+            }
+        }
+
+        if effective_path == old_path {
+            // 原位保存（包括自动命名冲突兜底回退到原裸文件名）
+            fs::write(&old_path, &request.content)?;
+        }
+
+        let note = &mut metadata_file.notes[note_index];
         note.title = request.title;
-        note.file_name = new_file_name.clone();
-        note.category = new_category.clone();
+        note.file_name = effective_file_name.clone();
+        note.category = effective_category.clone();
         note.updated_at = now;
         note.word_count = word_count;
         note.preview = preview(&request.content);
@@ -215,8 +398,8 @@ impl NoteStore {
         let result = Note {
             id: note.id.clone(),
             title: note.title.clone(),
-            file_name: note.file_name.clone(),
-            category: new_category.clone(),
+            file_name: effective_file_name.clone(),
+            category: effective_category.clone(),
             created_at: note.created_at,
             updated_at: note.updated_at,
             word_count: note.word_count,
@@ -227,19 +410,21 @@ impl NoteStore {
 
         self.save_metadata(&metadata_file).map_err(|error| {
             // 元数据提交失败时回滚刚写入的正文，避免"新正文配旧标题"的
-            // 不一致状态；旧文件位置未变则把旧内容写回去
-            if new_path != old_path {
-                let _ = fs::remove_file(&new_path);
-            } else if let Some(content) = old_content.as_ref() {
-                let _ = fs::write(&old_path, content);
+            // 不一致状态；只清理本次原子发布新建的文件，绝不删除原本已存在的目标。
+            if published_new_path && effective_path != old_path {
+                let _ = fs::remove_file(&effective_path);
+            } else if effective_path == old_path {
+                if let Some(content) = old_content.as_ref() {
+                    let _ = fs::write(&old_path, content);
+                }
             }
             error
         })?;
         // 元数据提交成功后才清理旧文件；清理失败只会留下冗余副本，不能让一次
         // 编辑因为回收站不可用而丢掉原笔记。
-        if (old_file_name != new_file_name || old_category != new_category)
+        if (old_file_name != effective_file_name || old_category != effective_category)
             && old_path.exists()
-            && old_path != new_path
+            && old_path != effective_path
         {
             if auto_renamed_from_bare {
                 // 自动命名替换的是同一篇笔记的旧裸文件名，直接删除，避免塞满回收站
@@ -257,7 +442,9 @@ impl NoteStore {
             }
         }
         let _ = crate::services::library::ensure_daily_backup(&self.data_dir);
-        self.update_fts_after_mutation(&metadata_file, &[&result], &[]);
+        if fts_was_current {
+            self.update_fts_after_mutation(&metadata_file, &[&result], &[]);
+        }
         Ok(result)
     }
 
@@ -268,6 +455,7 @@ impl NoteStore {
 
         let _lock = self.lock_metadata_mutation()?;
         self.ensure_storage_locked()?;
+        let fts_was_current = self.fts_is_current_for_metadata(&self.load_metadata_locked()?);
         let target = self.read_note_unlocked(&request.target_id)?;
         let source = self.read_note_unlocked(&request.source_id)?;
 
@@ -325,7 +513,7 @@ impl NoteStore {
             },
         )?;
 
-        let mut metadata_file = self.load_metadata()?;
+        let mut metadata_file = self.load_metadata_locked()?;
         let source_index = metadata_file
             .notes
             .iter()
@@ -351,7 +539,9 @@ impl NoteStore {
             let _ = fs::remove_dir_all(source_history);
         }
         let _ = crate::services::library::ensure_daily_backup(&self.data_dir);
-        self.update_fts_after_mutation(&metadata_file, &[&merged], &[&source.id]);
+        if fts_was_current {
+            self.update_fts_after_mutation(&metadata_file, &[&merged], &[&source.id]);
+        }
 
         Ok(merged)
     }
@@ -360,7 +550,8 @@ impl NoteStore {
         validate_note_id(id)?;
         let _lock = self.lock_metadata_mutation()?;
         self.ensure_storage_locked()?;
-        let mut metadata_file = self.load_metadata()?;
+        let mut metadata_file = self.load_metadata_locked()?;
+        let fts_was_current = self.fts_is_current_for_metadata(&metadata_file);
         let index = metadata_file
             .notes
             .iter()
@@ -383,7 +574,9 @@ impl NoteStore {
             let _ = fs::remove_dir_all(history_dir);
         }
         let _ = crate::services::library::ensure_daily_backup(&self.data_dir);
-        self.update_fts_after_mutation(&metadata_file, &[], &[id]);
+        if fts_was_current {
+            self.update_fts_after_mutation(&metadata_file, &[], &[id]);
+        }
         Ok(())
     }
 
@@ -431,7 +624,7 @@ impl NoteStore {
         self.ensure_storage_locked()?;
         // 使用本地时区：东八区凌晨 0~8 点不应打开"昨天"的便笺
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let metadata = self.load_metadata()?;
+        let metadata = self.load_metadata_locked()?;
         if let Some(existing) = metadata
             .notes
             .iter()
@@ -525,7 +718,7 @@ impl NoteStore {
 
     pub fn all_notes_for_index(&self) -> Result<Vec<Note>, AppError> {
         self.ensure_storage()?;
-        let metadata = self.load_metadata()?;
+        let metadata = self.load_metadata_for_read()?;
         self.notes_for_metadata(&metadata)
     }
 
@@ -537,7 +730,7 @@ impl NoteStore {
 
     fn rebuild_search_index_locked(&self) -> Result<(), AppError> {
         self.ensure_storage_locked()?;
-        let metadata = self.load_metadata()?;
+        let metadata = self.load_metadata_locked()?;
         self.rebuild_derived_indexes(&metadata)
     }
 
@@ -546,7 +739,7 @@ impl NoteStore {
         let _lock = self.lock_metadata_mutation()?;
         invalidate_data_dir_reconciliation(&self.data_dir);
         self.ensure_storage_locked()?;
-        let metadata = self.load_metadata()?;
+        let metadata = self.load_metadata_locked()?;
         self.rebuild_derived_indexes(&metadata)
     }
 
@@ -555,12 +748,12 @@ impl NoteStore {
         query: &str,
     ) -> Result<Vec<crate::services::library::SearchResult>, AppError> {
         self.ensure_storage()?;
-        let metadata = self.load_metadata()?;
+        let mut metadata = self.load_metadata_for_read()?;
         // 搜索前确保索引新鲜：检测外部编辑器对 .md 的修改（指纹比对），
-        // 需要时重建。搜索是低频操作，这里全库指纹的代价可接受
-        self.ensure_fts_current(&metadata)?;
+        // 需要时在元数据写锁内重读一致快照再重建。搜索是低频操作，全库指纹代价可接受。
+        self.ensure_fts_current(&mut metadata)?;
         if crate::services::db::is_initialized(&self.data_dir) {
-            match self.search_fts(query) {
+            match self.search_fts(query, &metadata) {
                 Ok(results) if !results.is_empty() => return Ok(results),
                 Ok(_) | Err(_) => {} // FTS 无结果或暂不可用时，权威 Markdown 回退搜索
             }
@@ -574,6 +767,7 @@ impl NoteStore {
     fn search_fts(
         &self,
         query: &str,
+        metadata: &MetadataFile,
     ) -> Result<Vec<crate::services::library::SearchResult>, AppError> {
         use crate::services::library::{safe_snippet, search_match_position, SearchResult};
 
@@ -585,7 +779,8 @@ impl NoteStore {
         let normalized = query.trim().to_lowercase();
         let mut results = Vec::new();
         for id in &ids {
-            if let Ok(note) = self.read_note_unlocked(id) {
+            let note = find_metadata_in(metadata, id).and_then(|m| self.read_note_file(&m));
+            if let Ok(note) = note {
                 let title = if note.title.trim().is_empty() {
                     "无标题笔记".into()
                 } else {
@@ -740,9 +935,10 @@ impl NoteStore {
         if new_path.exists() {
             return Err(AppError::category_already_exists(new_name));
         }
+        let mut metadata_file = self.load_metadata_locked()?;
+        let fts_was_current = self.fts_is_current_for_metadata(&metadata_file);
         fs::rename(&old_path, &new_path)?;
 
-        let mut metadata_file = self.load_metadata()?;
         for note in &mut metadata_file.notes {
             if note.category == old_name {
                 note.category = new_name.to_string();
@@ -752,7 +948,9 @@ impl NoteStore {
             let _ = fs::rename(&new_path, &old_path);
             return Err(error);
         }
-        self.update_fts_after_mutation(&metadata_file, &[], &[]);
+        if fts_was_current {
+            self.update_fts_after_mutation(&metadata_file, &[], &[]);
+        }
         Ok(())
     }
 
@@ -762,6 +960,8 @@ impl NoteStore {
         let notes_dir = self.notes_dir();
         let category_path = notes_dir.join(name);
         let dir_exists = category_path.exists();
+        let mut metadata_file = self.load_metadata_locked()?;
+        let fts_was_current = self.fts_is_current_for_metadata(&metadata_file);
 
         if dir_exists {
             // Safety: ensure the category path is actually inside notes_dir
@@ -779,7 +979,6 @@ impl NoteStore {
             }
 
             // Move all notes in this category to uncategorized (root)
-            let mut metadata_file = self.load_metadata()?;
             for note in &mut metadata_file.notes {
                 if note.category == name {
                     let old_path = category_path.join(&note.file_name);
@@ -791,7 +990,9 @@ impl NoteStore {
                 }
             }
             self.save_metadata(&metadata_file)?;
-            self.update_fts_after_mutation(&metadata_file, &[], &[]);
+            if fts_was_current {
+                self.update_fts_after_mutation(&metadata_file, &[], &[]);
+            }
 
             // Move to recycle bin instead of permanent deletion
             trash::delete(&category_path)
@@ -799,7 +1000,6 @@ impl NoteStore {
         } else {
             // Directory already gone (manually deleted outside the app);
             // clean up any stale metadata references.
-            let mut metadata_file = self.load_metadata()?;
             let mut changed = false;
             for note in &mut metadata_file.notes {
                 if note.category == name {
@@ -809,7 +1009,9 @@ impl NoteStore {
             }
             if changed {
                 self.save_metadata(&metadata_file)?;
-                self.update_fts_after_mutation(&metadata_file, &[], &[]);
+                if fts_was_current {
+                    self.update_fts_after_mutation(&metadata_file, &[], &[]);
+                }
             }
         }
         Ok(())
@@ -824,20 +1026,28 @@ impl NoteStore {
         validate_category_name(new_category)?;
         let _lock = self.lock_metadata_mutation()?;
         self.ensure_storage_locked()?;
-        let mut metadata_file = self.load_metadata()?;
-        let note = metadata_file
+        let mut metadata_file = self.load_metadata_locked()?;
+        let fts_was_current = self.fts_is_current_for_metadata(&metadata_file);
+        let note_index = metadata_file
             .notes
-            .iter_mut()
-            .find(|note| note.id == id)
+            .iter()
+            .position(|note| note.id == id)
             .ok_or_else(|| AppError::note_not_found(id))?;
 
-        let old_category = note.category.clone();
+        let old_category = metadata_file.notes[note_index].category.clone();
         if old_category == new_category {
-            return Ok(note.clone());
+            return Ok(metadata_file.notes[note_index].clone());
+        }
+        let file_name = metadata_file.notes[note_index].file_name.clone();
+        if other_note_owns_file(&metadata_file.notes, id, new_category, &file_name) {
+            return Err(AppError::new(
+                "noteFileConflict",
+                format!("目标分类已存在同名笔记文件: {file_name}"),
+            ));
         }
 
-        let old_path = self.note_path_in_category(&note.file_name, &old_category)?;
-        let new_path = self.note_path_in_category(&note.file_name, new_category)?;
+        let old_path = self.note_path_in_category(&file_name, &old_category)?;
+        let new_path = self.note_path_in_category(&file_name, new_category)?;
         if let Some(parent) = new_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -845,40 +1055,24 @@ impl NoteStore {
             fs::rename(&old_path, &new_path)?;
         }
 
-        note.category = new_category.to_string();
-        let result = note.clone();
+        metadata_file.notes[note_index].category = new_category.to_string();
+        let result = metadata_file.notes[note_index].clone();
         if let Err(error) = self.save_metadata(&metadata_file) {
             if new_path.exists() && old_path != new_path {
                 let _ = fs::rename(&new_path, &old_path);
             }
             return Err(error);
         }
-        self.update_fts_after_mutation(&metadata_file, &[], &[]);
+        if fts_was_current {
+            self.update_fts_after_mutation(&metadata_file, &[], &[]);
+        }
         Ok(result)
     }
 
     pub(super) fn lock_metadata_mutation(&self) -> Result<MetadataLockGuard, AppError> {
-        let process = METADATA_MUTATION_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .map_err(|_| AppError::new("metadataLock", "笔记存储锁已中毒，请重启应用后重试"))?;
         // 跨进程互斥：CLI 与 GUI 同时写同一数据目录时，文件锁保证
         // 读-改-写区间串行，避免后写者覆盖先写者导致整批条目丢失
-        let lock_path = self.data_dir.join("metadata.json.lock");
-        fs::create_dir_all(&self.data_dir)?;
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .open(&lock_path)
-            .map_err(|error| {
-                AppError::new("metadataLock", format!("无法打开存储锁文件: {error}"))
-            })?;
-        file.lock_exclusive()
-            .map_err(|error| AppError::new("metadataLock", format!("获取存储锁失败: {error}")))?;
-        Ok(MetadataLockGuard {
-            _process: process,
-            _file: file,
-        })
+        lock_metadata_mutation_for_dir(&self.data_dir)
     }
 
     fn ensure_data_dir(&self) -> Result<(), AppError> {
@@ -907,7 +1101,7 @@ impl NoteStore {
             self.save_metadata(&rebuilt)?;
             rebuilt
         } else {
-            let metadata = self.load_metadata()?;
+            let metadata = self.load_metadata_locked()?;
             if metadata.notes.is_empty() && self.notes_dir_has_md_files() {
                 let rebuilt = self.rebuild_metadata()?;
                 self.save_metadata(&rebuilt)?;
@@ -938,23 +1132,19 @@ impl NoteStore {
     // 索引指向的文件都在，下次调用会接着做完。目标文件已存在且内容不同（例如同步
     // 回来的另一设备新版正文）时绝不覆盖，保留双方文件并跳过该条。
     fn name_untitled_notes(&self) -> Result<(), AppError> {
-        let mut metadata = self.load_metadata()?;
-        // 迁移修改 metadata 前先记录旧指纹并判断 FTS 是否本就最新：
-        // 派生库刚被删除/尚未全量建索引时，绝不能在这里写入全库新指纹，
-        // 否则后续搜索会误以为残缺索引已是最新而跳过全量重建。
-        let fts_was_current = self
-            .fts_fingerprint(&metadata)
-            .ok()
-            .is_some_and(|pre_fingerprint| {
-                crate::services::db::is_initialized(&self.data_dir)
-                    && matches!(
-                        crate::services::db::db_fts_is_current(&self.data_dir, &pre_fingerprint),
-                        Ok(true)
-                    )
-            });
-        let mut replaced = Vec::new();
-        let mut migrated_notes = Vec::new();
-        for note in &mut metadata.notes {
+        struct UntitledCandidate {
+            index: usize,
+            old_path: PathBuf,
+            new_file_name: String,
+            new_path: PathBuf,
+            content: String,
+        }
+
+        let metadata = self.load_metadata_locked()?;
+        // P2-C：先筛出真正可迁移的候选；若没有候选，直接返回，
+        // 避免存在空白裸笔记时每次 ensure_storage 都全库读盘计算 FTS 指纹。
+        let mut candidates = Vec::new();
+        for (index, note) in metadata.notes.iter().enumerate() {
             if !has_bare_file_name(note) {
                 continue;
             }
@@ -966,44 +1156,60 @@ impl NoteStore {
             if new_file_name == note.file_name {
                 continue;
             }
-            let new_path = self.note_path_in_category(&new_file_name, &note.category)?;
-            if let Some(parent) = new_path.parent() {
-                if fs::create_dir_all(parent).is_err() {
-                    continue;
-                }
+            // P0-B：目标 (category, file_name) 只要已被其他笔记 metadata 占有，
+            // 哪怕正文完全相同也拒绝迁移/合并，防止两条元数据指向同一文件。
+            if other_note_owns_file(&metadata.notes, &note.id, &note.category, &new_file_name) {
+                eprintln!(
+                    "[花笺] 跳过自动命名：目标路径已归属其他笔记 {}（{}）",
+                    new_file_name, note.id
+                );
+                continue;
             }
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&new_path)
-            {
-                Ok(mut file) => {
-                    if let Err(error) = file.write_all(content.as_bytes()) {
-                        let _ = fs::remove_file(&new_path);
-                        eprintln!(
-                            "[花笺] 写入自动命名后的笔记文件失败 {}: {error}",
-                            new_path.display()
-                        );
-                        continue;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    match fs::read_to_string(&new_path) {
-                        Ok(existing) if existing == content => {
+            let new_path = self.note_path_in_category(&new_file_name, &note.category)?;
+            if new_path == old_path {
+                continue;
+            }
+            candidates.push(UntitledCandidate {
+                index,
+                old_path,
+                new_file_name,
+                new_path,
+                content,
+            });
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        // 迁移修改 metadata 前先记录旧指纹并判断 FTS 是否本就最新：
+        // 派生库刚被删除/尚未全量建索引时，绝不能在这里写入全库新指纹，
+        // 否则后续搜索会误以为残缺索引已是最新而跳过全量重建。
+        let fts_was_current = self.fts_is_current_for_metadata(&metadata);
+        let mut metadata = metadata;
+        let mut replaced = Vec::new();
+        let mut migrated_notes = Vec::new();
+        for candidate in candidates {
+            match publish_file_atomically_no_overwrite(
+                &candidate.new_path,
+                candidate.content.as_bytes(),
+            ) {
+                Ok(PublishOutcome::Published) => {}
+                Ok(PublishOutcome::AlreadyExists) => {
+                    match fs::read_to_string(&candidate.new_path) {
+                        Ok(existing) if existing == candidate.content => {
                             // 上次迁移写完新文件后中断，内容一致，安全续迁
                         }
                         Ok(_) => {
                             eprintln!(
                                 "[花笺] 跳过自动命名：目标文件已存在且内容不同，保留双方文件 {} 与 {}",
-                                old_path.display(),
-                                new_path.display()
+                                candidate.old_path.display(),
+                                candidate.new_path.display()
                             );
                             continue;
                         }
                         Err(error) => {
                             eprintln!(
                                 "[花笺] 跳过自动命名：无法读取已存在的目标文件 {}: {error}",
-                                new_path.display()
+                                candidate.new_path.display()
                             );
                             continue;
                         }
@@ -1012,12 +1218,13 @@ impl NoteStore {
                 Err(error) => {
                     eprintln!(
                         "[花笺] 跳过自动命名：无法创建目标文件 {}: {error}",
-                        new_path.display()
+                        candidate.new_path.display()
                     );
                     continue;
                 }
             }
-            note.file_name = new_file_name;
+            let note = &mut metadata.notes[candidate.index];
+            note.file_name = candidate.new_file_name;
             migrated_notes.push(Note {
                 id: note.id.clone(),
                 title: note.title.clone(),
@@ -1026,11 +1233,11 @@ impl NoteStore {
                 created_at: note.created_at,
                 updated_at: note.updated_at,
                 word_count: note.word_count,
-                content,
+                content: candidate.content,
                 tags: note.tags.clone(),
                 pinned: note.pinned,
             });
-            replaced.push(old_path);
+            replaced.push(candidate.old_path);
         }
         if replaced.is_empty() {
             return Ok(());
@@ -1072,15 +1279,37 @@ impl NoteStore {
 
     fn find_metadata(&self, id: &str) -> Result<NoteMetadata, AppError> {
         validate_note_id(id)?;
-        self.load_metadata()?
-            .notes
-            .into_iter()
-            .find(|note| note.id == id)
-            .ok_or_else(|| AppError::note_not_found(id))
+        let metadata = self.load_metadata_for_read()?;
+        find_metadata_in(&metadata, id)
     }
 
-    /// 从权威 JSON/Markdown 读取元数据。SQLite 只是派生索引，绝不反向覆盖这里。
-    pub(super) fn load_metadata(&self) -> Result<MetadataFile, AppError> {
+    /// 纯只读解析并校验 metadata.json：绝不写盘、不备份、不重建。
+    pub(super) fn load_metadata_readonly(&self) -> Result<MetadataFile, AppError> {
+        let path = self.metadata_path();
+        let raw = fs::read_to_string(&path)?;
+        let metadata: MetadataFile = serde_json::from_str(&raw).map_err(|error| {
+            AppError::new(
+                "metadataInvalid",
+                format!("metadata.json 解析失败: {error}"),
+            )
+        })?;
+        validate_metadata(&metadata)?;
+        Ok(metadata)
+    }
+
+    /// 未持锁的只读入口使用：先只读；仅在缺失/损坏时才临时持锁修复。
+    fn load_metadata_for_read(&self) -> Result<MetadataFile, AppError> {
+        match self.load_metadata_readonly() {
+            Ok(metadata) => Ok(metadata),
+            Err(_) => {
+                let _lock = self.lock_metadata_mutation()?;
+                self.load_metadata_locked()
+            }
+        }
+    }
+
+    /// 仅允许在已持 `lock_metadata_mutation()` 时调用：必要时备份损坏文件、重建并写盘。
+    pub(super) fn load_metadata_locked(&self) -> Result<MetadataFile, AppError> {
         self.ensure_data_dir()?;
         self.fallback_load_from_json_or_rebuild()
     }
@@ -1242,20 +1471,43 @@ impl NoteStore {
         Ok(())
     }
 
-    fn ensure_fts_current(&self, metadata: &MetadataFile) -> Result<(), AppError> {
+    fn fts_is_current_for_metadata(&self, metadata: &MetadataFile) -> bool {
+        if !crate::services::db::is_initialized(&self.data_dir) {
+            return false;
+        }
+        let Ok(fingerprint) = self.fts_fingerprint(metadata) else {
+            return false;
+        };
+        matches!(
+            crate::services::db::db_fts_is_current(&self.data_dir, &fingerprint),
+            Ok(true)
+        )
+    }
+
+    fn ensure_fts_current(&self, metadata: &mut MetadataFile) -> Result<(), AppError> {
         if let Err(error) = crate::services::db::init_db(&self.data_dir) {
             eprintln!("[花笺] SQLite 初始化失败，改用本地回退搜索: {error}");
             return Ok(());
         }
         let fingerprint = self.fts_fingerprint(metadata)?;
-        match crate::services::db::db_fts_is_current(&self.data_dir, &fingerprint) {
-            Ok(true) => Ok(()),
-            Ok(false) => self.rebuild_derived_indexes(metadata),
-            Err(error) => {
-                eprintln!("[花笺] FTS 状态读取失败，尝试重建: {error}");
-                self.rebuild_derived_indexes(metadata)
-            }
+        let needs_rebuild =
+            match crate::services::db::db_fts_is_current(&self.data_dir, &fingerprint) {
+                Ok(true) => false,
+                Ok(false) => true,
+                Err(error) => {
+                    eprintln!("[花笺] FTS 状态读取失败，尝试重建: {error}");
+                    true
+                }
+            };
+        if !needs_rebuild {
+            return Ok(());
         }
+        // 需要重建时在元数据写锁内重读一致快照，避免与备份恢复 stash 窗口竞态。
+        let _lock = self.lock_metadata_mutation()?;
+        let fresh = self.load_metadata_locked()?;
+        self.rebuild_derived_indexes(&fresh)?;
+        *metadata = fresh;
+        Ok(())
     }
 
     fn update_fts_after_mutation(

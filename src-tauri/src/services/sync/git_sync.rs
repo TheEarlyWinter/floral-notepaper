@@ -3,7 +3,7 @@ use super::{
     merge_metadata_bytes, merge_reminders_bytes, normalize_rel_path, write_bytes_atomic,
     SyncConflictItem, SyncExecutionSummary,
 };
-use crate::services::notes::{AppConfig, AppError};
+use crate::services::notes::{lock_metadata_mutation_for_dir, AppConfig, AppError};
 use chrono::Utc;
 use reqwest::Url;
 use std::{
@@ -776,40 +776,45 @@ fn resolve_merge_conflicts(
 
 pub fn sync_repo(data_dir: &Path, cfg: &GitSyncConfig) -> Result<SyncExecutionSummary, AppError> {
     ensure_git_available()?;
-    ensure_repo_initialized(data_dir, cfg)?;
-
     let mut summary = SyncExecutionSummary::default();
 
-    // 若当前已有提交但不在目标分支，先切到目标分支
-    if rev_parse(data_dir, "HEAD")?.is_some() {
-        let current_branch = run_git_raw(data_dir, &["symbolic-ref", "--short", "HEAD"], "", None)?;
-        let current_name = String::from_utf8_lossy(&current_branch.stdout)
-            .trim()
-            .to_string();
-        if current_name != cfg.branch {
-            run_git_checked(
-                data_dir,
-                &["checkout", "-B", &cfg.branch],
-                "",
-                None,
-                "切换同步分支",
-            )?;
+    // 本地工作树准备（init / .gitignore / 切分支 / add+commit）必须持有元数据写锁。
+    let head_before = {
+        let _lock = lock_metadata_mutation_for_dir(data_dir)?;
+        ensure_repo_initialized(data_dir, cfg)?;
+
+        // 若当前已有提交但不在目标分支，先切到目标分支
+        if rev_parse(data_dir, "HEAD")?.is_some() {
+            let current_branch =
+                run_git_raw(data_dir, &["symbolic-ref", "--short", "HEAD"], "", None)?;
+            let current_name = String::from_utf8_lossy(&current_branch.stdout)
+                .trim()
+                .to_string();
+            if current_name != cfg.branch {
+                run_git_checked(
+                    data_dir,
+                    &["checkout", "-B", &cfg.branch],
+                    "",
+                    None,
+                    "切换同步分支",
+                )?;
+            }
         }
-    }
 
-    let staged_count = stage_syncable_changes(data_dir)?;
-    if staged_count > 0 {
-        let msg = format!(
-            "chore(sync): floral notepaper sync {}",
-            Utc::now().to_rfc3339()
-        );
-        run_git_checked(data_dir, &["commit", "-m", &msg], "", None, "提交本地更改")?;
-        summary.uploaded += staged_count;
-    }
+        let staged_count = stage_syncable_changes(data_dir)?;
+        if staged_count > 0 {
+            let msg = format!(
+                "chore(sync): floral notepaper sync {}",
+                Utc::now().to_rfc3339()
+            );
+            run_git_checked(data_dir, &["commit", "-m", &msg], "", None, "提交本地更改")?;
+            summary.uploaded += staged_count;
+        }
 
-    let head_before = rev_parse(data_dir, "HEAD")?;
+        rev_parse(data_dir, "HEAD")?
+    };
 
-    // 检查远端分支是否存在并拉取
+    // 检查远端分支是否存在并拉取（网络操作在元数据锁外执行）
     let ls_remote = run_git_checked(
         data_dir,
         &["ls-remote", "--heads", "origin", &cfg.branch],
@@ -832,6 +837,8 @@ pub fn sync_repo(data_dir: &Path, cfg: &GitSyncConfig) -> Result<SyncExecutionSu
 
         if let Some(remote_sha) = &fetch_head_sha {
             if let Some(before_sha) = &head_before {
+                // 本地工作树落盘阶段（merge / checkout / 冲突副本 / 写 metadata.json）
+                let _lock = lock_metadata_mutation_for_dir(data_dir)?;
                 let is_ancestor = run_git_raw(
                     data_dir,
                     &["merge-base", "--is-ancestor", remote_sha, before_sha],
@@ -870,7 +877,8 @@ pub fn sync_repo(data_dir: &Path, cfg: &GitSyncConfig) -> Result<SyncExecutionSu
                     summary.remote_changes_applied = true;
                 }
             } else {
-                // 本地尚无提交，直接基于 FETCH_HEAD 创建分支
+                // 本地尚无提交，直接基于 FETCH_HEAD 创建分支（本地检出需持锁）
+                let _lock = lock_metadata_mutation_for_dir(data_dir)?;
                 run_git_checked(
                     data_dir,
                     &["checkout", "-B", &cfg.branch, "FETCH_HEAD"],
@@ -894,6 +902,7 @@ pub fn sync_repo(data_dir: &Path, cfg: &GitSyncConfig) -> Result<SyncExecutionSu
     if let Some(head_sha) = head_after {
         let needs_push = fetch_head_sha.as_deref() != Some(head_sha.as_str());
         if needs_push {
+            // 网络 push 在元数据锁外执行
             let refspec = format!("HEAD:refs/heads/{}", cfg.branch);
             run_git_checked(
                 data_dir,

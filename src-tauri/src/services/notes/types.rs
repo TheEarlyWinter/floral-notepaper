@@ -355,10 +355,20 @@ pub(crate) fn validate_note_file_name(file_name: &str) -> Result<(), AppError> {
 }
 
 pub(crate) fn validate_metadata(metadata: &MetadataFile) -> Result<(), AppError> {
+    let mut paths = std::collections::HashSet::with_capacity(metadata.notes.len());
     for note in &metadata.notes {
         validate_note_id(&note.id)?;
         validate_category_name(&note.category)?;
         validate_note_file_name(&note.file_name)?;
+        if !paths.insert((note.category.as_str(), note.file_name.as_str())) {
+            return Err(AppError::new(
+                "duplicateNotePath",
+                format!(
+                    "元数据中存在指向同一文件的重复笔记路径: {}/{}",
+                    note.category, note.file_name
+                ),
+            ));
+        }
     }
     Ok(())
 }

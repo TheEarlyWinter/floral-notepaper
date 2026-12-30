@@ -2170,3 +2170,259 @@ fn update_surface_font_size_only_changes_font_size_and_clamps() {
     assert_eq!(reloaded.theme, "dark");
     assert_eq!(reloaded.global_shortcut, "Ctrl+Alt+N");
 }
+
+#[test]
+fn auto_rename_conflict_keeps_bare_file_on_next_update() {
+    let store = test_store("auto-rename-conflict-update");
+    let note = bare_id_note("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", "");
+    let conflict_name = format!("{}_Hello.md", note.id);
+    let bare_path = store.notes_dir().join(&note.file_name);
+    let conflict_path = store.notes_dir().join(&conflict_name);
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![note.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(&bare_path, "Hello\nold body").expect("write bare");
+    fs::write(&conflict_path, "Hello\nconflict body").expect("write conflict target");
+
+    // list_notes 发现目标已被占用，跳过自动迁移
+    let listed = store.list_notes().expect("list notes");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file_name, note.file_name);
+    assert_eq!(
+        fs::read_to_string(&conflict_path).expect("conflict target"),
+        "Hello\nconflict body"
+    );
+
+    // 再次保存新正文：不能覆盖 {id}_Hello.md，必须原位写回裸文件
+    let saved = store
+        .update_note(&note.id, save_request("", "Hello\nnew body"))
+        .expect("update bare note");
+    assert_eq!(saved.file_name, note.file_name);
+    assert_eq!(
+        fs::read_to_string(&bare_path).expect("bare file"),
+        "Hello\nnew body"
+    );
+    assert_eq!(
+        fs::read_to_string(&conflict_path).expect("conflict target unchanged"),
+        "Hello\nconflict body"
+    );
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").content,
+        "Hello\nnew body"
+    );
+}
+
+#[test]
+fn same_content_non_uuid_notes_are_not_merged_by_migration() {
+    let store = test_store("non-uuid-same-content");
+    let bare = bare_id_note("abc", "");
+    let existing = NoteMetadata {
+        id: "abc_Hello".into(),
+        title: "Hello".into(),
+        file_name: "abc_Hello.md".into(),
+        ..bare_id_note("abc_Hello", "")
+    };
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![bare.clone(), existing.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(store.notes_dir().join("abc.md"), "Hello").expect("write abc");
+    fs::write(store.notes_dir().join("abc_Hello.md"), "Hello").expect("write abc_Hello");
+
+    let listed = store.list_notes().expect("list notes");
+    assert_eq!(listed.len(), 2);
+    let bare_listed = listed
+        .iter()
+        .find(|item| item.id == "abc")
+        .expect("abc listed");
+    let existing_listed = listed
+        .iter()
+        .find(|item| item.id == "abc_Hello")
+        .expect("abc_Hello listed");
+    assert_eq!(bare_listed.file_name, "abc.md");
+    assert_eq!(existing_listed.file_name, "abc_Hello.md");
+    assert!(store.notes_dir().join("abc.md").is_file());
+    assert!(store.notes_dir().join("abc_Hello.md").is_file());
+    assert_eq!(store.read_note("abc").expect("read abc").content, "Hello");
+    assert_eq!(
+        store
+            .read_note("abc_Hello")
+            .expect("read abc_Hello")
+            .content,
+        "Hello"
+    );
+}
+
+#[test]
+fn atomic_no_overwrite_publish_leaves_no_temp_files() {
+    let store = test_store("atomic-publish-temp");
+    let dir = store.notes_dir();
+    fs::create_dir_all(&dir).expect("create notes dir");
+    let target = dir.join("target.md");
+
+    assert_eq!(
+        super::store::publish_file_atomically_no_overwrite(&target, b"first").expect("publish"),
+        super::store::PublishOutcome::Published
+    );
+    assert_eq!(fs::read(&target).expect("read target"), b"first");
+    assert_eq!(
+        super::store::publish_file_atomically_no_overwrite(&target, b"second")
+            .expect("already exists"),
+        super::store::PublishOutcome::AlreadyExists
+    );
+    assert_eq!(fs::read(&target).expect("read target unchanged"), b"first");
+
+    let leftovers = fs::read_dir(&dir)
+        .expect("read notes dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".tmp-"))
+        .collect::<Vec<_>>();
+    assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+}
+
+#[test]
+fn migration_then_update_keeps_fts_searchable_for_existing_note() {
+    let store = test_store("fts-migration-then-update");
+    let normal = store
+        .create_note(SaveNoteRequest {
+            title: "正常笔记".into(),
+            content: "共享关键词出现在正常笔记".into(),
+            category: String::new(),
+            tags: Some(Vec::new()),
+            pinned: Some(false),
+        })
+        .expect("create normal note");
+    let mut metadata_notes = store.list_notes().expect("list initial notes");
+    let bare = bare_id_note("ffffffff-ffff-4fff-8fff-ffffffffffff", "");
+    metadata_notes.push(bare.clone());
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: metadata_notes,
+        },
+    )
+    .expect("write metadata with bare note");
+    fs::write(
+        store.notes_dir().join(&bare.file_name),
+        "共享关键词出现在裸文件笔记",
+    )
+    .expect("write bare note");
+
+    // 删除 SQLite 派生库后触发迁移，再立刻普通保存该笔记
+    crate::services::db::close_db(store.data_dir());
+    for file_name in ["floral.db", "floral.db-wal", "floral.db-shm"] {
+        let path = store.data_dir().join(file_name);
+        if path.exists() {
+            fs::remove_file(path).expect("remove derived database");
+        }
+    }
+
+    let listed = store.list_notes().expect("migrate bare note");
+    let migrated = listed
+        .iter()
+        .find(|note| note.id == bare.id)
+        .expect("bare note listed");
+    assert_ne!(migrated.file_name, bare.file_name);
+
+    store
+        .update_note(
+            &bare.id,
+            save_request("", "共享关键词出现在更新后的裸文件笔记"),
+        )
+        .expect("update migrated note");
+
+    let results = store
+        .search_content("共享关键词")
+        .expect("search after migration and update");
+    let ids = results
+        .iter()
+        .map(|result| result.note_id.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        ids.contains(&normal.id.as_str()),
+        "normal note missing from results: {ids:?}"
+    );
+    assert!(
+        ids.contains(&bare.id.as_str()),
+        "updated bare note missing from results: {ids:?}"
+    );
+}
+
+#[test]
+fn sync_metadata_lock_serializes_with_note_store_reads_and_writes() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let store = test_store("sync-metadata-lock-serializes");
+    let note = store
+        .create_note(save_request("锁测试", "初始正文"))
+        .expect("create note");
+    let data_dir = store.data_dir().to_path_buf();
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let guard = super::lock_metadata_mutation_for_dir(&data_dir).expect("acquire sync lock");
+        locked_tx.send(()).expect("signal lock acquired");
+        release_rx.recv().expect("wait release");
+        drop(guard);
+    });
+    locked_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("sync lock acquired");
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker_store = NoteStore::new(
+        store.config_dir().to_path_buf(),
+        store.data_dir().to_path_buf(),
+    );
+    let note_id = note.id.clone();
+    let worker = std::thread::spawn(move || {
+        started_tx.send(()).expect("signal worker started");
+        let updated = worker_store.update_note(
+            &note_id,
+            SaveNoteRequest {
+                title: "锁测试".into(),
+                content: "并发更新后的正文".into(),
+                category: String::new(),
+                tags: Some(vec!["sync".into()]),
+                pinned: Some(false),
+            },
+        );
+        let listed = worker_store.list_notes();
+        done_tx
+            .send((updated.map(|_| ()), listed.map(|_| ())))
+            .expect("send worker result");
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker started");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(
+        done_rx.try_recv().is_err(),
+        "note store update/list must wait for the metadata lock"
+    );
+
+    release_tx.send(()).expect("release sync lock");
+    holder.join().expect("join lock holder");
+    let (updated, listed) = done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("worker finished without deadlock");
+    updated.expect("update note");
+    listed.expect("list notes");
+    worker.join().expect("join worker");
+
+    let reloaded = store.read_note(&note.id).expect("read updated note");
+    assert_eq!(reloaded.content, "并发更新后的正文");
+    assert_eq!(reloaded.tags, ["sync"]);
+}

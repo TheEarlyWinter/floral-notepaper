@@ -7,6 +7,7 @@ mod types;
 mod versions;
 
 pub(crate) use config::default_config_dir;
+pub(crate) use store::lock_metadata_mutation_for_dir;
 pub use store::NoteStore;
 #[allow(unused_imports)]
 pub(crate) use types::{validate_category_name, validate_note_file_name};

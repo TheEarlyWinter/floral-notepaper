@@ -1,11 +1,11 @@
 use super::{
-    allocate_conflict_copy_path, app_error, blake3_bytes, collect_syncable_digests,
+    allocate_conflict_copy_path, app_error, blake3_bytes, collect_syncable_digests, digest_file,
     is_syncable_relative_path, merge_metadata_bytes, merge_reminders_bytes, normalize_rel_path,
     write_bytes_atomic, SyncConflictItem, SyncExecutionSummary, SyncFileDigest,
 };
 use crate::{
     json_io::write_json_atomic,
-    services::notes::{AppConfig, AppError},
+    services::notes::{lock_metadata_mutation_for_dir, AppConfig, AppError},
 };
 use chrono::{DateTime, Utc};
 use reqwest::{
@@ -567,6 +567,26 @@ fn apply_digest_from_bytes(bytes: &[u8]) -> SyncFileDigest {
     }
 }
 
+fn current_local_digest(path: &Path) -> Result<Option<SyncFileDigest>, AppError> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    digest_file(path).map(Some)
+}
+
+/// 持锁后重新校验本地文件是否仍与同步计划生成时的摘要一致。
+fn local_file_matches_plan(
+    path: &Path,
+    planned: Option<&SyncFileDigest>,
+) -> Result<bool, AppError> {
+    let current = current_local_digest(path)?;
+    Ok(match (planned, current) {
+        (Some(planned), Some(current)) => planned.blake3 == current.blake3,
+        (None, None) => true,
+        _ => false,
+    })
+}
+
 pub fn sync_with_transport<T: WebDavTransport>(
     data_dir: &Path,
     cfg: &WebDavConfig,
@@ -626,50 +646,110 @@ pub fn sync_with_transport<T: WebDavTransport>(
             let Some(remote_bytes) = transport.get_file(cfg, &rel_path)? else {
                 continue;
             };
-            let local_bytes = fs::read(data_dir.join(&rel_path))?;
-            let backup_rel = allocate_conflict_copy_path(data_dir, &rel_path, &ts);
-            write_bytes_atomic(&data_dir.join(&backup_rel), &remote_bytes)?;
+            let mut upload_after_unlock = None;
+            {
+                let _lock = lock_metadata_mutation_for_dir(data_dir)?;
+                let local_path = data_dir.join(&rel_path);
+                let remote_digest = remote_manifest
+                    .files
+                    .get(&rel_path)
+                    .cloned()
+                    .unwrap_or_else(|| apply_digest_from_bytes(&remote_bytes));
+                let local_changed =
+                    !local_file_matches_plan(&local_path, local_files.get(&rel_path))?;
+                let local_bytes = match fs::read(&local_path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error.into()),
+                };
+                let backup_rel = allocate_conflict_copy_path(data_dir, &rel_path, &ts);
+                write_bytes_atomic(&data_dir.join(&backup_rel), &remote_bytes)?;
 
-            let merged = if rel_path == "metadata.json" {
-                merge_metadata_bytes(data_dir, &local_bytes, &remote_bytes, &conflicted_paths)
-            } else {
-                merge_reminders_bytes(&local_bytes, &remote_bytes)
-            };
+                if local_changed {
+                    if let Some(local_bytes) = local_bytes.as_ref() {
+                        // 同步期间本地有更新：保留本地正文，仅把远端保存为冲突副本。
+                        let local_digest = current_local_digest(&local_path)?;
+                        next_baseline.insert(rel_path.clone(), remote_digest.clone());
+                        if let Some(local_digest) = local_digest {
+                            next_ack.insert(
+                                rel_path.clone(),
+                                ConflictBaselinePair {
+                                    local_blake3: local_digest.blake3,
+                                    remote_blake3: remote_digest.blake3,
+                                },
+                            );
+                        }
+                        summary.conflicts.push(SyncConflictItem {
+                            path: rel_path.clone(),
+                            conflict_copy_path: backup_rel,
+                            timestamp: Utc::now(),
+                        });
+                        summary.remote_changes_applied = true;
+                        if rel_path == "reminders.json" {
+                            summary.reminders_changed = true;
+                        }
+                        let _ = local_bytes;
+                        continue;
+                    } else {
+                        // 本地文件在同步期间消失：安全应用远端版本。
+                        write_bytes_atomic(&local_path, &remote_bytes)?;
+                        next_baseline.insert(rel_path.clone(), remote_digest.clone());
+                        next_remote.insert(rel_path.clone(), remote_digest);
+                        next_ack.remove(&rel_path);
+                        remote_manifest_dirty = true;
+                        summary.downloaded += 1;
+                        summary.remote_changes_applied = true;
+                        if rel_path == "reminders.json" {
+                            summary.reminders_changed = true;
+                        }
+                        continue;
+                    }
+                }
+                let local_bytes = local_bytes.unwrap_or_default();
+                let merged = if rel_path == "metadata.json" {
+                    merge_metadata_bytes(data_dir, &local_bytes, &remote_bytes, &conflicted_paths)
+                } else {
+                    merge_reminders_bytes(&local_bytes, &remote_bytes)
+                };
 
-            if let Some(merged_bytes) = merged {
-                write_bytes_atomic(&data_dir.join(&rel_path), &merged_bytes)?;
+                if let Some(merged_bytes) = merged {
+                    write_bytes_atomic(&data_dir.join(&rel_path), &merged_bytes)?;
+                    upload_after_unlock = Some(merged_bytes.clone());
+                    let digest = apply_digest_from_bytes(&merged_bytes);
+                    next_baseline.insert(rel_path.clone(), digest.clone());
+                    next_remote.insert(rel_path.clone(), digest);
+                    next_ack.remove(&rel_path);
+                    remote_manifest_dirty = true;
+                    summary.uploaded += 1;
+                    summary.downloaded += 1;
+                    summary.remote_changes_applied = true;
+                    if rel_path == "reminders.json" {
+                        summary.reminders_changed = true;
+                    }
+                } else {
+                    // 解析失败时降级为纯非破坏性冲突保留：保留本地并将远端保存为冲突副本
+                    let local_entry = local_files.get(&rel_path).cloned();
+                    let remote_entry = remote_manifest.files.get(&rel_path).cloned();
+                    if let (Some(le), Some(re)) = (local_entry, remote_entry) {
+                        next_baseline.insert(rel_path.clone(), re.clone());
+                        next_ack.insert(
+                            rel_path.clone(),
+                            ConflictBaselinePair {
+                                local_blake3: le.blake3,
+                                remote_blake3: re.blake3,
+                            },
+                        );
+                    }
+                    summary.conflicts.push(SyncConflictItem {
+                        path: rel_path.clone(),
+                        conflict_copy_path: backup_rel,
+                        timestamp: Utc::now(),
+                    });
+                    summary.remote_changes_applied = true;
+                }
+            }
+            if let Some(merged_bytes) = upload_after_unlock {
                 transport.put_file(cfg, &rel_path, &merged_bytes)?;
-                let digest = apply_digest_from_bytes(&merged_bytes);
-                next_baseline.insert(rel_path.clone(), digest.clone());
-                next_remote.insert(rel_path.clone(), digest);
-                next_ack.remove(&rel_path);
-                remote_manifest_dirty = true;
-                summary.uploaded += 1;
-                summary.downloaded += 1;
-                summary.remote_changes_applied = true;
-                if rel_path == "reminders.json" {
-                    summary.reminders_changed = true;
-                }
-            } else {
-                // 解析失败时降级为纯非破坏性冲突保留：保留本地并将远端保存为冲突副本
-                let local_entry = local_files.get(&rel_path).cloned();
-                let remote_entry = remote_manifest.files.get(&rel_path).cloned();
-                if let (Some(le), Some(re)) = (local_entry, remote_entry) {
-                    next_baseline.insert(rel_path.clone(), re.clone());
-                    next_ack.insert(
-                        rel_path.clone(),
-                        ConflictBaselinePair {
-                            local_blake3: le.blake3,
-                            remote_blake3: re.blake3,
-                        },
-                    );
-                }
-                summary.conflicts.push(SyncConflictItem {
-                    path: rel_path.clone(),
-                    conflict_copy_path: backup_rel,
-                    timestamp: Utc::now(),
-                });
-                summary.remote_changes_applied = true;
             }
         } else {
             apply_single_file_action(
@@ -709,7 +789,10 @@ pub fn sync_with_transport<T: WebDavTransport>(
         files: next_baseline,
         acknowledged_conflicts: next_ack,
     };
-    write_json_atomic(&data_dir.join(LOCAL_BASELINE_NAME), &updated_baseline)?;
+    {
+        let _lock = lock_metadata_mutation_for_dir(data_dir)?;
+        write_json_atomic(&data_dir.join(LOCAL_BASELINE_NAME), &updated_baseline)?;
+    }
 
     summary.message = if summary.conflicts.is_empty() {
         format!(
@@ -757,7 +840,15 @@ fn apply_single_file_action<T: WebDavTransport>(
         }
         SyncAction::Upload => {
             let local_path = data_dir.join(rel_path);
-            let bytes = fs::read(&local_path)?;
+            let bytes = {
+                let _lock = lock_metadata_mutation_for_dir(data_dir)?;
+                if !local_file_matches_plan(&local_path, local_files.get(rel_path))? {
+                    eprintln!("[花笺] 跳过上传：本地文件在同步计划生成后已变化 {rel_path}");
+                    return Ok(());
+                }
+                fs::read(&local_path)?
+            };
+            // 网络上传在锁外执行
             transport.put_file(cfg, rel_path, &bytes)?;
             let digest = local_files
                 .get(rel_path)
@@ -770,10 +861,44 @@ fn apply_single_file_action<T: WebDavTransport>(
             summary.uploaded += 1;
         }
         SyncAction::Download => {
+            // 网络下载在锁外执行
             let Some(bytes) = transport.get_file(cfg, rel_path)? else {
                 return Ok(());
             };
-            write_bytes_atomic(&data_dir.join(rel_path), &bytes)?;
+            let _lock = lock_metadata_mutation_for_dir(data_dir)?;
+            let local_path = data_dir.join(rel_path);
+            if !local_file_matches_plan(&local_path, local_files.get(rel_path))? {
+                // 同步期间本地被修改：保留本地，只把远端版本另存为冲突副本。
+                let local_digest = current_local_digest(&local_path)?;
+                let remote_digest = remote_files
+                    .get(rel_path)
+                    .cloned()
+                    .unwrap_or_else(|| apply_digest_from_bytes(&bytes));
+                let conflict_rel = allocate_conflict_copy_path(data_dir, rel_path, ts);
+                write_bytes_atomic(&data_dir.join(&conflict_rel), &bytes)?;
+                conflicted_paths.insert(rel_path.to_string());
+                next_baseline.insert(rel_path.to_string(), remote_digest.clone());
+                if let Some(local_digest) = local_digest {
+                    next_ack.insert(
+                        rel_path.to_string(),
+                        ConflictBaselinePair {
+                            local_blake3: local_digest.blake3,
+                            remote_blake3: remote_digest.blake3,
+                        },
+                    );
+                }
+                summary.conflicts.push(SyncConflictItem {
+                    path: rel_path.to_string(),
+                    conflict_copy_path: conflict_rel,
+                    timestamp: Utc::now(),
+                });
+                summary.remote_changes_applied = true;
+                if rel_path == "reminders.json" {
+                    summary.reminders_changed = true;
+                }
+                return Ok(());
+            }
+            write_bytes_atomic(&local_path, &bytes)?;
             let digest = remote_files
                 .get(rel_path)
                 .cloned()
@@ -788,6 +913,11 @@ fn apply_single_file_action<T: WebDavTransport>(
         }
         SyncAction::DeleteLocal => {
             let local_path = data_dir.join(rel_path);
+            let _lock = lock_metadata_mutation_for_dir(data_dir)?;
+            if !local_file_matches_plan(&local_path, local_files.get(rel_path))? {
+                eprintln!("[花笺] 跳过本地删除：文件在同步计划生成后已变化 {rel_path}");
+                return Ok(());
+            }
             if local_path.is_file() {
                 fs::remove_file(&local_path)?;
             }
@@ -800,6 +930,7 @@ fn apply_single_file_action<T: WebDavTransport>(
             }
         }
         SyncAction::DeleteRemote => {
+            // 远端删除不触碰本地文件，锁外执行
             transport.delete_file(cfg, rel_path)?;
             next_baseline.remove(rel_path);
             next_remote.remove(rel_path);
@@ -808,20 +939,29 @@ fn apply_single_file_action<T: WebDavTransport>(
             summary.deleted_remote += 1;
         }
         SyncAction::Conflict => {
+            // 网络下载在锁外执行
             let Some(remote_bytes) = transport.get_file(cfg, rel_path)? else {
                 return Ok(());
             };
+            let _lock = lock_metadata_mutation_for_dir(data_dir)?;
+            let local_path = data_dir.join(rel_path);
+            let local_digest = current_local_digest(&local_path)?;
             let conflict_rel = allocate_conflict_copy_path(data_dir, rel_path, ts);
             write_bytes_atomic(&data_dir.join(&conflict_rel), &remote_bytes)?;
             conflicted_paths.insert(rel_path.to_string());
 
-            if let (Some(le), Some(re)) = (local_files.get(rel_path), remote_files.get(rel_path)) {
-                next_baseline.insert(rel_path.to_string(), re.clone());
+            let remote_digest = remote_files
+                .get(rel_path)
+                .cloned()
+                .unwrap_or_else(|| apply_digest_from_bytes(&remote_bytes));
+            let local_digest = local_digest.or_else(|| local_files.get(rel_path).cloned());
+            if let Some(le) = local_digest {
+                next_baseline.insert(rel_path.to_string(), remote_digest.clone());
                 next_ack.insert(
                     rel_path.to_string(),
                     ConflictBaselinePair {
-                        local_blake3: le.blake3.clone(),
-                        remote_blake3: re.blake3.clone(),
+                        local_blake3: le.blake3,
+                        remote_blake3: remote_digest.blake3,
                     },
                 );
             }
