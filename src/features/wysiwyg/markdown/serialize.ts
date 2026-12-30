@@ -263,7 +263,10 @@ export function serializeNodeToMarkdown(node: ProseMirrorNodeJson): string {
         const checked = a?.checked ? "x" : " ";
         return `${marker} [${checked}] ${inner}`;
       }
-      return `- ${inner}`;
+      // 混合待办降级项首行开头的无 marks 任务前缀不转义（与 serializeList 同口径）
+      const firstLine = restoreEscapedTaskPrefixAtLineStart(inner.split("\n")[0] ?? "");
+      const rest = inner.includes("\n") ? inner.slice(inner.indexOf("\n")) : "";
+      return `- ${firstLine}${rest}`;
     }
     case "table":
       return serializeTable(node);
@@ -411,17 +414,128 @@ function wrapCode(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
+/**
+ * 找出文本中「不转义就会被重解析成公式」的 `$` 下标（与 parse.ts scanMath /
+ * remark-math 同口径的紧贴边界）：
+ * - `$$...$$` 显示公式的四个定界 `$`；
+ * - 行内 `$...$` 成对定界 `$`（开后非空白、闭前非空白、不跨行、货币价场景除外）。
+ * 单个 `$5` 无配对闭合、不盲目转义（不破坏货币文本）；`\$` 已转义的不算定界。
+ */
+function findMathDelimiterDollarIndices(text: string): Set<number> {
+  const indices = new Set<number>();
+  const isBlank = (ch: string | undefined) => ch === " " || ch === "\t" || ch === "\n";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch !== "$") {
+      i++;
+      continue;
+    }
+    // 显示公式 $$...$$：找未转义的闭合 $$（奇数个前导反斜杠的不算闭合）。
+    if (text[i + 1] === "$") {
+      let close = -1;
+      for (let j = i + 2; j + 1 < text.length + 1 && j < text.length; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === "$" && text[j + 1] === "$") {
+          close = j;
+          break;
+        }
+      }
+      if (close !== -1 && close > i + 2) {
+        indices.add(i);
+        indices.add(i + 1);
+        indices.add(close);
+        indices.add(close + 1);
+        i = close + 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    // 行内单 $：开后紧跟非空白非 $，找同行未转义闭合 $。
+    const after = text[i + 1];
+    if (after !== undefined && after !== "$" && !isBlank(after)) {
+      let found = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        const c = text[j];
+        if (c === "\\") {
+          if (text[j + 1] === "\n") break;
+          j++;
+          continue;
+        }
+        if (c === "\n") break;
+        if (c === "$") {
+          found = j;
+          break;
+        }
+      }
+      if (found !== -1) {
+        const inner = text.slice(i + 1, found);
+        const afterClose = text[found + 1];
+        const followedByDigit = afterClose !== undefined && /[0-9]/.test(afterClose);
+        const innerHasSpaceAndDigit = /^\d/.test(inner) && /\s/.test(inner);
+        if (
+          !isBlank(text[found - 1]) &&
+          !(followedByDigit && innerHasSpaceAndDigit) &&
+          inner.trim() !== ""
+        ) {
+          indices.add(i);
+          indices.add(found);
+          i = found + 1;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  return indices;
+}
+
 /** 行内文本转义：只转义会改变语义的字符（在结构化重写时才用；未改块走 raw 不受影响）。 */
 function escapeInlineText(text: string): string {
-  // 注意顺序：先转义反斜杠本身，再转义其它。
-  return text
-    .replace(/\\/g, "\\\\")
-    .replace(/`/g, "\\`")
-    .replace(/\*/g, "\\*")
-    .replace(/_/g, "\\_")
-    .replace(/\[/g, "\\[")
-    .replace(/\]/g, "\\]")
-    .replace(/</g, "\\<");
+  // 会触发公式语法的 `$` 必须转义（如 `\$x\$` 编辑后回写不得变回公式节点），
+  // 但不盲目转义单个货币 `$5`（见 findMathDelimiterDollarIndices）。
+  const mathDollars = findMathDelimiterDollarIndices(text);
+  let out = "";
+  for (let idx = 0; idx < text.length; idx++) {
+    const ch = text[idx];
+    switch (ch) {
+      case "\\":
+        out += "\\\\";
+        break;
+      case "`":
+        out += "\\`";
+        break;
+      case "*":
+        out += "\\*";
+        break;
+      case "_":
+        out += "\\_";
+        break;
+      case "[":
+        out += "\\[";
+        break;
+      case "]":
+        out += "\\]";
+        break;
+      case "<":
+        out += "\\<";
+        break;
+      case "$":
+        out += mathDollars.has(idx) ? "\\$" : "$";
+        break;
+      default:
+        out += ch;
+    }
+  }
+  return out;
 }
 
 /** 表格单元格文本：需要把 | 与 \ 转义（且不额外加行内格式化转义，避免毁掉 marks 语义）。 */
@@ -478,6 +592,15 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * 列表项首行开头的任务前缀（`[ ] ` / `[x] ` / `[X] `）在行内转义后为
+ * `\[ \] ` 形态：还原为字面任务标记（重解析仍是待办语义），其余转义不变。
+ * 混合待办降级项的前缀是首段独立的无 marks 文本节点，正落在行首。
+ */
+function restoreEscapedTaskPrefixAtLineStart(line: string): string {
+  return line.replace(/^\\\[([ xX])\\](\s+|$)/, "[$1]$2");
+}
+
 function serializeList(node: ProseMirrorNodeJson, ordered: boolean): string {
   const attrs = node.attrs as unknown as OrderedListAttrs | undefined;
   const start = attrs?.start ?? 1;
@@ -492,7 +615,7 @@ function serializeList(node: ProseMirrorNodeJson, ordered: boolean): string {
     // 混合待办降级为普通列表时，`[ ] ` 前缀留在首个文本节点里，行内转义会把它
     // 写成 `\[ \]`（重解析不再是待办语义）。列表项首行开头的转义任务前缀
     // 还原为字面 `[$1]`，其余文本的转义保持不变。
-    const firstLine = (itemLines[0] ?? "").replace(/^\\\[([ xX])\\](\s+|$)/, "[$1]$2");
+    const firstLine = restoreEscapedTaskPrefixAtLineStart(itemLines[0] ?? "");
     lines.push(`${marker} ${firstLine}`);
     for (let k = 1; k < itemLines.length; k++) {
       lines.push(itemLines[k] === "" ? "" : indent + itemLines[k]);

@@ -240,6 +240,12 @@ export function NotePad({
   // 休眠期间跳过笔记列表拉取，激活时统一刷新
   const dormantRef = useRef(isStandby.current);
   const hasEnteredOnce = useRef(false);
+  // 跨窗口刷新单调序号：每次发起刷新、会话切换、输入变脏时 +1。V4 先返、V3 后返时
+  // V3 的序号已过期，绝不把正文回滚成 V3（R3 P0-3）。
+  const refreshSeqRef = useRef(0);
+  // 打开笔记单调序号：延迟 handleOpenNote / 初始化加载返回时与 epoch+revision
+  // 一起复核，期间会话切换或开始输入新草稿即丢弃旧加载（R3 P0-4）。
+  const openSeqRef = useRef(0);
 
   // 取消待执行的自动/失焦保存定时器（会话切换、blur、手动保存与卸载时调用）。
   const clearDraftSaveTimers = useCallback(() => {
@@ -265,6 +271,9 @@ export function NotePad({
       snapshot?: { title: string; content: string },
       loadedUpdatedAt: string | null = null,
     ) => {
+      // 会话切换统一作废在途刷新/打开序号：旧异步返回不得覆盖新草稿（R3 P0-3/P0-4）。
+      refreshSeqRef.current += 1;
+      openSeqRef.current += 1;
       startDraftSessionState(draftSessionRef.current!, nextNoteId, nextStatus, loadedUpdatedAt);
       if (snapshot) {
         titleValueRef.current = snapshot.title;
@@ -276,7 +285,10 @@ export function NotePad({
   );
 
   // 标题/正文改动的统一标脏入口：revision +1 并同步会话状态，防保存去重误判。
+  // 输入变脏同时作废在途刷新/打开序号（R3 P0-3/P0-4）：旧异步返回绝不覆盖新输入。
   const markDraftDirty = useCallback(() => {
+    refreshSeqRef.current += 1;
+    openSeqRef.current += 1;
     touchDraftRevision(draftSessionRef.current!);
     draftSessionRef.current!.status = "dirty";
     setStatus("dirty");
@@ -355,8 +367,22 @@ export function NotePad({
           );
         }
         if (initialNoteId) {
+          // 初始化加载守卫（R3 P0-4）：记录发起时的 epoch/revision/打开序号，
+          // IPC 返回前若用户已重置草稿或开始输入新草稿，旧加载绝不覆盖。
+          const sessionAtLoad = draftSessionRef.current!;
+          const reqEpoch = sessionAtLoad.epoch;
+          const reqRev = sessionAtLoad.revision;
+          const reqOpenSeq = openSeqRef.current;
           const note = await getNote(initialNoteId);
-          if (!cancelled) applyNote(note);
+          const session = draftSessionRef.current!;
+          if (
+            !cancelled &&
+            reqOpenSeq === openSeqRef.current &&
+            reqEpoch === session.epoch &&
+            reqRev === session.revision
+          ) {
+            applyNote(note);
+          }
         }
       } catch (error) {
         if (!cancelled) showToast(getErrorMessage(error));
@@ -371,21 +397,26 @@ export function NotePad({
 
   useEffect(() => {
     const unlisten = listen("notes-changed", () => {
-      // 记录事件到达时的会话 epoch；列表刷新/正文拉取期间会话一旦切换即放弃同步。
+      // 记录事件到达时的会话 epoch 与刷新序号；列表刷新/正文拉取期间会话一旦
+      // 切换、输入变脏或有更新的刷新发起，本次同步即过期（R3 P0-3 防乱序回滚）。
       const epochAtEvent = draftSessionRef.current!.epoch;
+      const seq = ++refreshSeqRef.current;
       void refreshNotes()
         .then((loaded) => {
           const session = draftSessionRef.current!;
           const currentId = session.editingNoteId;
           const fresh = currentId ? loaded.find((n) => n.id === currentId) : undefined;
           if (!fresh) return;
-          // 干净态（已保存）才同步主窗口刚改的正文/标题，避免继续在旧正文上编辑（P1-C）。
+          // 干净态（已保存/刚打开未编辑）才同步主窗口刚改的正文/标题，避免继续在旧正文上编辑（P1-C）。
           if (!shouldRefreshCleanDraft(session, epochAtEvent, currentId, fresh.updatedAt)) return;
           void getNote(currentId!)
             .then((note) => {
               const latest = draftSessionRef.current!;
-              if (!isCurrentEpoch(latest, epochAtEvent) || latest.status !== "saved") return;
-              if (latest.editingNoteId !== currentId) return;
+              // 双重守卫：序号仍是最新，且再次复核干净态（防 V4 先返、V3 后返回滚正文）。
+              if (seq !== refreshSeqRef.current) return;
+              if (!shouldRefreshCleanDraft(latest, epochAtEvent, currentId, note.updatedAt)) {
+                return;
+              }
               latest.loadedUpdatedAt = note.updatedAt;
               if (
                 note.title === titleValueRef.current &&
@@ -397,12 +428,7 @@ export function NotePad({
               ) {
                 return;
               }
-              // 同一篇笔记的干净刷新不是会话切换：不递增 epoch/revision（两者仍相等，
-              // 后续手动保存的去重判定不受影响），只同步标题/正文缓冲与已加载版本。
-              titleValueRef.current = note.title;
-              contentValueRef.current = note.content;
-              setTitle(note.title);
-              setContent(note.content);
+              applyNote(note);
             })
             .catch(() => undefined);
         })
@@ -411,7 +437,7 @@ export function NotePad({
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [refreshNotes]);
+  }, [applyNote, refreshNotes]);
 
   useExternalSync({
     refreshNotes,
@@ -682,6 +708,7 @@ export function NotePad({
           return;
         }
 
+        const epochAtSave = draftSessionRef.current!.epoch;
         try {
           await saveNoteRef.current();
           if (draftSessionRef.current!.status === "dirty") {
@@ -695,8 +722,11 @@ export function NotePad({
           }
           await reportInstallPreparation(event.payload.requestId, windowLabel, "ready");
         } catch (error) {
-          draftSessionRef.current!.status = "saveFailed";
-          setStatus("saveFailed");
+          // 旧会话保存失败只上报安装准备失败，不得把当前新草稿改成 saveFailed（R3 P1）。
+          if (isCurrentEpoch(draftSessionRef.current!, epochAtSave)) {
+            draftSessionRef.current!.status = "saveFailed";
+            setStatus("saveFailed");
+          }
           showToast(getErrorMessage(error));
           await reportInstallPreparation(
             event.payload.requestId,
@@ -839,6 +869,9 @@ export function NotePad({
           await switchSurfaceMode("tile");
         }
       } catch (error) {
+        // 旧会话保存失败绝不污染新草稿（R3 P1）：epoch 已切换时静默丢弃，
+        // 新草稿保持 dirty 并继续走自己的自动保存。
+        if (!isCurrentEpoch(draftSessionRef.current!, epochAtSave)) return;
         draftSessionRef.current!.status = "saveFailed";
         setStatus("saveFailed");
         showToast(getErrorMessage(error));
@@ -1040,8 +1073,22 @@ export function NotePad({
   }, []);
 
   const handleOpenNote = async (noteId: string) => {
+    // 打开守卫（R3 P0-4）：发起前记录 epoch/revision/打开序号，返回时三者必须
+    // 全部仍匹配当前会话，否则延迟加载已过期，绝不覆盖期间重置/输入的新草稿。
+    const sessionAtOpen = draftSessionRef.current!;
+    const reqEpoch = sessionAtOpen.epoch;
+    const reqRev = sessionAtOpen.revision;
+    const reqOpenSeq = ++openSeqRef.current;
     try {
       const note = await getNote(noteId);
+      const session = draftSessionRef.current!;
+      if (
+        reqOpenSeq !== openSeqRef.current ||
+        reqEpoch !== session.epoch ||
+        reqRev !== session.revision
+      ) {
+        return;
+      }
       applyNote(note);
       await switchSurfaceMode("pad");
     } catch (error) {

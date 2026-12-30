@@ -115,8 +115,11 @@ export function recordSaveSuccess(
 }
 
 /**
- * 干净便签跨窗口刷新判定（P1-C）：当前会话未变、状态为已保存、仍打开着
- * 同一笔记，且列表里该笔记的 updatedAt 晚于当前已加载版本时，才同步正文。
+ * 干净便签跨窗口刷新判定（P1-C / R3 P0-3）：当前会话未变、无未落盘改动
+ * （revision === savedRevision）、状态为已保存或刚打开未编辑（"opened"）、
+ * 仍打开着同一笔记，且列表里该笔记的 updatedAt 晚于当前已加载版本时，
+ * 才同步正文。刚打开的干净便签同样必须接收主窗口的跨窗口更新，
+ * 否则用户在便签打开态继续编辑的是旧正文。
  */
 export function shouldRefreshCleanDraft(
   session: NotePadDraftSession,
@@ -125,7 +128,8 @@ export function shouldRefreshCleanDraft(
   freshUpdatedAt: string,
 ): boolean {
   if (epochAtEvent !== session.epoch) return false;
-  if (session.status !== "saved") return false;
+  if (session.revision !== session.savedRevision) return false;
+  if (session.status !== "saved" && session.status !== "opened") return false;
   if (!currentNoteId || currentNoteId !== session.editingNoteId) return false;
   if (!freshUpdatedAt) return false;
   return session.loadedUpdatedAt === null || freshUpdatedAt > session.loadedUpdatedAt;

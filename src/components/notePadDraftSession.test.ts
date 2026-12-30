@@ -164,3 +164,96 @@ describe("P1-C: 省略 tags/pinned + 干净态跨窗口刷新", () => {
     );
   });
 });
+
+/**
+ * R3 P0-3/P0-4/P1 回归模拟：以与 NotePad.tsx 相同的序号 + epoch/revision
+ * 复核逻辑，用回调模拟延迟 IPC 返回，验证四条竞态场景（Astra 4.5 表）。
+ */
+describe("R3: opened 刷新 / 刷新乱序 / 延迟打开 / 旧保存失败隔离", () => {
+  test("刚打开（opened）干净便签收到 notes-changed → 触发刷新", () => {
+    const session = createNotePadDraftSession();
+    // applyNote 的会话形态：opened + revision/savedRevision 均为 0（未编辑）。
+    startNewDraftSession(session, "note-1", "opened", "2026-01-01T00:00:00Z");
+    expect(session.revision).toBe(session.savedRevision);
+    expect(shouldRefreshCleanDraft(session, session.epoch, "note-1", "2026-01-02T00:00:00Z")).toBe(
+      true,
+    );
+    // 打开后开始编辑（dirty + revision 领先）则不再刷新。
+    touchDraftRevision(session);
+    session.status = "dirty";
+    expect(shouldRefreshCleanDraft(session, session.epoch, "note-1", "2026-01-03T00:00:00Z")).toBe(
+      false,
+    );
+  });
+
+  test("两次刷新 V3/V4 乱序返回（V4 先返、V3 后返）→ 停留在 V4 不回滚", () => {
+    const session = createNotePadDraftSession();
+    startNewDraftSession(session, "note-1", "saved", "2026-01-01T00:00:00Z");
+    const epochAtEvent = session.epoch;
+    // 与 NotePad.tsx 同口径：每次发起刷新 seq+1，应用需 seq 仍最新且干净态复核通过。
+    let refreshSeq = 0;
+    let appliedText = "V1";
+    const seqV3 = ++refreshSeq;
+    const seqV4 = ++refreshSeq;
+    const tryApply = (seq: number, text: string, updatedAt: string) => {
+      if (seq !== refreshSeq) return false;
+      if (!shouldRefreshCleanDraft(session, epochAtEvent, "note-1", updatedAt)) return false;
+      session.loadedUpdatedAt = updatedAt;
+      appliedText = text;
+      return true;
+    };
+    // V4 先返：正常应用到 V4。
+    expect(tryApply(seqV4, "V4", "2026-01-04T00:00:00Z")).toBe(true);
+    expect(appliedText).toBe("V4");
+    // V3 后返：序号已过期（且 updatedAt 不再领先），被拒，正文停留在 V4。
+    expect(tryApply(seqV3, "V3", "2026-01-03T00:00:00Z")).toBe(false);
+    expect(appliedText).toBe("V4");
+    expect(session.loadedUpdatedAt).toBe("2026-01-04T00:00:00Z");
+  });
+
+  test("延迟 handleOpenNote(A) 在 resetDraft + 输入 fresh 后返回 → 丢弃，fresh 完好", () => {
+    const session = createNotePadDraftSession();
+    startNewDraftSession(session, "note-a", "opened", "2026-01-01T00:00:00Z");
+    // 与 NotePad.tsx handleOpenNote 同口径：发起前记录三元组。
+    let openSeq = 0;
+    const reqEpoch = session.epoch;
+    const reqRev = session.revision;
+    const reqOpenSeq = ++openSeq;
+    // IPC 在途期间：resetDraft（会话切换，序号+1）+ 输入 fresh（变脏，序号再+1）。
+    startNewDraftSession(session, null, "empty");
+    openSeq += 1;
+    touchDraftRevision(session);
+    session.status = "dirty";
+    const freshRevision = session.revision;
+    // 延迟返回：三元组复核必须全过才允许 applyNote，这里应被拒。
+    const sessionNow = session;
+    const stillCurrent =
+      reqOpenSeq === openSeq && reqEpoch === sessionNow.epoch && reqRev === sessionNow.revision;
+    expect(stillCurrent).toBe(false);
+    // 未调用 applyNote：新草稿绑定/状态/revision 完好。
+    expect(session.editingNoteId).toBeNull();
+    expect(session.status).toBe("dirty");
+    expect(session.revision).toBe(freshRevision);
+  });
+
+  test("A 保存失败在 resetDraft + 输入 fresh 后返回 → 新草稿仍保持 dirty 而非 saveFailed", () => {
+    const session = createNotePadDraftSession();
+    startNewDraftSession(session, "note-a", "opened", "2026-01-01T00:00:00Z");
+    touchDraftRevision(session);
+    session.status = "dirty";
+    // A 的保存请求 epoch（handleSave 入口记录）。
+    const epochAtSave = session.epoch;
+    // IPC 在途期间：resetDraft + 输入 fresh。
+    startNewDraftSession(session, null, "empty");
+    touchDraftRevision(session);
+    session.status = "dirty";
+    // 与 NotePad.tsx handleSave catch 同口径：先校验 epoch 才写 saveFailed。
+    const onSaveFailed = () => {
+      if (!isCurrentEpoch(session, epochAtSave)) return;
+      session.status = "saveFailed";
+    };
+    onSaveFailed();
+    expect(session.status).toBe("dirty");
+    expect(session.editingNoteId).toBeNull();
+  });
+});

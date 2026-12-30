@@ -423,6 +423,7 @@ export function MainWindow({
   const {
     sidebarActionOrder,
     sidebarCategoryOrder,
+    latestSettingsConfigRef,
     handleOpenSettings,
     handleCloseSettings,
     openSettingsFromPalette,
@@ -584,6 +585,7 @@ export function MainWindow({
     selectedExternalFile,
     setIsLoading,
     setSettingsConfig,
+    latestSettingsConfigRef,
     setSavedDataDir,
     setViewMode,
     setNotes,

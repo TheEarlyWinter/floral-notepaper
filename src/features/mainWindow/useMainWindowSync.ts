@@ -252,6 +252,11 @@ interface UseMainWindowSyncOptions {
   selectedExternalFile: ExternalFile | null;
   setIsLoading: (loading: boolean) => void;
   setSettingsConfig: Dispatch<SetStateAction<AppConfig | null>>;
+  /**
+   * 可选：设置管理侧的最新配置镜像引用。config-changed 合并时同步写回同一镜像，
+   * 使主窗口 300ms 防抖持久化到期时能以最新配置为底叠加补丁（R3 P1 防回滚）。
+   */
+  latestSettingsConfigRef?: MutableRefObject<AppConfig | null>;
   setSavedDataDir: (dir: string | null) => void;
   setViewMode: (mode: ViewMode) => void;
   setNotes: Dispatch<SetStateAction<NoteMetadata[]>>;
@@ -303,6 +308,7 @@ export function useMainWindowSync({
   selectedExternalFile,
   setIsLoading,
   setSettingsConfig,
+  latestSettingsConfigRef,
   setSavedDataDir,
   setViewMode,
   setNotes,
@@ -351,6 +357,7 @@ export function useMainWindowSync({
           listCategories(),
         ]);
         if (cancelled) return;
+        if (latestSettingsConfigRef) latestSettingsConfigRef.current = loadedConfig;
         setSettingsConfig(loadedConfig);
         setSavedDataDir(loadedConfig.dataDir);
         const initialViewMode = normalizeViewMode(loadedConfig.defaultViewMode);
@@ -389,6 +396,7 @@ export function useMainWindowSync({
   }, [
     applyNote,
     clearCurrentNote,
+    latestSettingsConfigRef,
     loadExternalFile,
     navPush,
     setCategories,
@@ -412,9 +420,20 @@ export function useMainWindowSync({
       const definedFields = Object.fromEntries(
         Object.entries(payload).filter(([, value]) => value !== undefined),
       ) as Partial<AppConfig>;
-      setSettingsConfig((prev) =>
-        prev ? { ...prev, ...definedFields } : (event.payload as AppConfig),
-      );
+      if (latestSettingsConfigRef?.current) {
+        // 同步写回设置管理侧的最新配置镜像：防抖定时器到期时以此为底合并，
+        // 刚广播到的便签字号不会被主窗口旧快照写回（R3 P1）。
+        const merged = { ...latestSettingsConfigRef.current, ...definedFields };
+        latestSettingsConfigRef.current = merged;
+        setSettingsConfig(merged);
+      } else {
+        setSettingsConfig((prev) =>
+          prev ? { ...prev, ...definedFields } : (event.payload as AppConfig),
+        );
+        if (latestSettingsConfigRef && event.payload) {
+          latestSettingsConfigRef.current = event.payload as AppConfig;
+        }
+      }
       const nextViewMode = resolveConfigChangedViewMode(
         appliedDefaultViewModeRef.current,
         event.payload?.defaultViewMode,
@@ -426,7 +445,7 @@ export function useMainWindowSync({
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [setSettingsConfig, setViewMode]);
+  }, [latestSettingsConfigRef, setSettingsConfig, setViewMode]);
 
   useEffect(() => {
     const unlisten = listen("notes-changed", () => {

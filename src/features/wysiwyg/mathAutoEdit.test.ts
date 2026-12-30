@@ -23,10 +23,12 @@ import {
   clearMathAutoEdit,
   deleteMathNodeAt,
   findInsertedMathPos,
+  getDoubleDollarMathInputBlockReason,
   getSingleDollarMathInputBlockReason,
   mathLatexFromSelectionText,
   renderMathHtml,
   requestMathAutoEdit,
+  shouldApplyDoubleDollarMathInputRule,
   shouldApplySingleDollarMathInputRule,
   shouldAutoEditMath,
   subscribeMathAutoEdit,
@@ -531,5 +533,113 @@ describe("二轮终审：math 输入规则守卫", () => {
     const html = renderMathHtml("\\frac{", false);
     expect(html).toContain("katex-error");
     expect(html).toContain("var(--color-danger, #c45c4a)");
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 6. 三轮终审：$$ 输入规则边界（假闭合 / 代码跨度 / WikiLink）          */
+/* ------------------------------------------------------------------ */
+
+function makeTypingEditor(): CoreEditor {
+  const editor = new CoreEditor({
+    element: null,
+    extensions: createHeadlessWysiwygExtensions(),
+    content: { type: "doc", content: [{ type: "paragraph" }] } as never,
+  });
+  // headless 未 mount 时手动等价一次 reconfigure，让 inputRulesPlugin 就位
+  // （与 taskInputRule.test.ts 同口径，真机 handleTextInput 同路径）。
+  const next = editor.state.reconfigure({ plugins: editor.extensionManager.plugins });
+  (editor as unknown as { editorState: typeof next }).editorState = next;
+  editors.push(editor);
+  editor.commands.setTextSelection(1);
+  return editor;
+}
+
+/** 逐字走真实 handleTextInput 规则链（未被规则吃掉才插字符），与真机打字同构。 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function typeCharForMath(editor: CoreEditor, ch: string): void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const plugins: any[] = editor.state.plugins.filter(
+    (p: any) => typeof p?.props?.handleTextInput === "function",
+  );
+  const { from, to } = editor.state.selection;
+  for (const plugin of plugins) {
+    if (plugin.props.handleTextInput(editor.view, from, to, ch)) return;
+  }
+  editor.view?.dispatch(editor.state.tr.insertText(ch, from, to));
+}
+
+function typeTextForMath(editor: CoreEditor, text: string): void {
+  for (const ch of text) typeCharForMath(editor, ch);
+}
+
+function findMathBlocks(editor: CoreEditor): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "mathBlock") out.push({ ...(node.attrs as object) });
+    return true;
+  });
+  return out;
+}
+
+describe("三轮终审：$$ 输入规则边界守卫（纯逻辑）", () => {
+  it("假闭合 `$$a\\$$`：latex 尾部奇数个反斜杠被拒，偶数个放行", () => {
+    expect(getDoubleDollarMathInputBlockReason("a\\")).toBe("escaped-delimiter");
+    expect(shouldApplyDoubleDollarMathInputRule("a\\")).toBe(false);
+    expect(shouldApplyDoubleDollarMathInputRule("a\\\\")).toBe(true);
+    expect(shouldApplyDoubleDollarMathInputRule("a")).toBe(true);
+  });
+
+  it("正文含反引号代码跨度被拒；未配对/已转义反引号放行", () => {
+    expect(getDoubleDollarMathInputBlockReason("x `a` x")).toBe("code-span");
+    expect(shouldApplyDoubleDollarMathInputRule("x `a` x")).toBe(false);
+    expect(shouldApplyDoubleDollarMathInputRule("x `a x")).toBe(true);
+    expect(shouldApplyDoubleDollarMathInputRule("x \\`a\\` x")).toBe(true);
+  });
+
+  it("正文含 WikiLink 或处于未闭合 [[ 内被拒", () => {
+    expect(getDoubleDollarMathInputBlockReason("[[a|$x$]]")).toBe("wiki-link");
+    expect(shouldApplyDoubleDollarMathInputRule("a[[b")).toBe(false);
+    expect(getDoubleDollarMathInputBlockReason("a", "前文 [[目标|")).toBe("wiki-link");
+    expect(shouldApplyDoubleDollarMathInputRule("a", "前文 [[目标]] ")).toBe(true);
+  });
+});
+
+describe("三轮终审：$$ 输入规则边界守卫（逐字 handleTextInput）", () => {
+  it("逐字打 `$$a\\$$` 不生成 mathBlock（假闭合）", () => {
+    const editor = makeTypingEditor();
+    typeTextForMath(editor, "$$a\\$$");
+    expect(findMathBlocks(editor)).toHaveLength(0);
+  });
+
+  it("逐字打 `$$x `a` x$$` 不生成 mathBlock（不吞代码跨度）", () => {
+    const editor = makeTypingEditor();
+    typeTextForMath(editor, "$$x `a` x$$");
+    expect(findMathBlocks(editor)).toHaveLength(0);
+    // 代码跨度本身仍在：`a` 是 code mark 文本（未被公式吞掉）
+    let hasCodeA = false;
+    editor.state.doc.descendants((node) => {
+      if (
+        node.isText &&
+        node.text === "a" &&
+        node.marks.some((mark) => mark.type.name === "code")
+      ) {
+        hasCodeA = true;
+      }
+      return true;
+    });
+    expect(hasCodeA).toBe(true);
+  });
+
+  it("逐字打 `$$[[a|$x$]]$$` 不生成 mathBlock（不吞 WikiLink）", () => {
+    const editor = makeTypingEditor();
+    typeTextForMath(editor, "$$[[a|$x$]]$$");
+    expect(findMathBlocks(editor)).toHaveLength(0);
+  });
+
+  it("逐字打 `$$a$$` 仍正常转成 mathBlock(a)", () => {
+    const editor = makeTypingEditor();
+    typeTextForMath(editor, "$$a$$");
+    expect(findMathBlocks(editor)).toEqual([expect.objectContaining({ latex: "a" })]);
   });
 });

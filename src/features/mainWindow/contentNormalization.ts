@@ -84,14 +84,15 @@ export function getFencedCodeLineRanges(content: string): FencedCodeLineRange[] 
 }
 
 /**
- * 判定一行文本是否为指定围栏的闭合行：允许任意缩进/引用前缀，闭合符号须与
- * 开启符号同字符、长度不小于开启长度，且其后到行尾只能有空白。
- * 仅供「偏移落在全文 EOF 虚拟行」时区分已闭合 vs 未闭合围栏。
+ * 判定一行文本是否为指定围栏的闭合行：允许容器前缀（引用 `>` 等），剥离容器
+ * 前缀后缩进最多 3 个空格（CommonMark 口径；4 个空格缩进是缩进代码块，不能
+ * 闭合围栏），闭合符号须与开启符号同字符、长度不小于开启长度，且其后到行尾
+ * 只能有空白。仅供「偏移落在全文 EOF 虚拟行」时区分已闭合 vs 未闭合围栏。
  */
 function isFenceClosingLine(body: string, markup: string): boolean {
   const fenceChar = markup[0];
   if (!fenceChar) return false;
-  const match = /^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(body);
+  const match = /^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})[ \t]*$/.exec(body);
   if (!match) return false;
   return match[1][0] === fenceChar && match[1].length >= markup.length;
 }
@@ -171,12 +172,14 @@ export function isOffsetInsideFencedCodeBlock(content: string, offset: number): 
   for (const range of getFencedCodeLineRanges(content)) {
     if (lineIndex >= range.startLine && lineIndex < range.endLine) return true;
     // 虚拟行（最后一个换行之后）：未闭合围栏仍延伸到 EOF，算围栏内；
-    // 已闭合围栏（末行即闭合围栏行）则不算。
+    // 已闭合围栏（末行即闭合围栏行）则不算。开启围栏行自身
+    // （endLine - 1 === startLine，只有一行开启行）绝不能被误判成闭合行。
     if (
       lineIndex === lines.length &&
       range.endLine === lines.length &&
       range.startLine < lines.length &&
-      !isFenceClosingLine(lines[lines.length - 1].body, range.markup)
+      (lines.length - 1 === range.startLine ||
+        !isFenceClosingLine(lines[lines.length - 1].body, range.markup))
     ) {
       return true;
     }

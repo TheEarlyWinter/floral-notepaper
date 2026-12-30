@@ -167,6 +167,29 @@ describe("content normalization", () => {
     expect(isOffsetInsideFencedCodeBlock(cr, cr.indexOf("plain"))).toBe(false);
   });
 
+  test("EOF virtual line: opening fence line itself is never its closing line", () => {
+    // `"~~~\n"` 只有开启围栏一行且未闭合，EOF 虚拟行仍在围栏内；
+    // 把开启行误判成闭合行会错误返回 false。
+    const source = "~~~\n";
+    expect(isOffsetInsideFencedCodeBlock(source, source.length)).toBe(true);
+    const withCode = "~~~\ncode\n";
+    expect(isOffsetInsideFencedCodeBlock(withCode, withCode.length)).toBe(true);
+  });
+
+  test("EOF virtual line: 4-space indented fence run does not close (CommonMark)", () => {
+    // 剥离容器前缀后缩进最多 3 个空格；4 个空格不是闭合行，EOF 仍在未闭合围栏内。
+    const source = "~~~\n    ~~~\n";
+    expect(isOffsetInsideFencedCodeBlock(source, source.length)).toBe(true);
+    // 3 个空格缩进仍是合法闭合行，EOF 虚拟行在围栏外。
+    const closed = "~~~\n   ~~~\n";
+    expect(isOffsetInsideFencedCodeBlock(closed, closed.length)).toBe(false);
+  });
+
+  test("EOF virtual line: properly closed fence ends before EOF", () => {
+    const source = "~~~\n~~~\n";
+    expect(isOffsetInsideFencedCodeBlock(source, source.length)).toBe(false);
+  });
+
   test("resolves options with opt-in defaults", () => {
     expect(resolveContentSaveOptions(null)).toEqual(disabled);
     expect(resolveContentSaveOptions(undefined)).toEqual(disabled);

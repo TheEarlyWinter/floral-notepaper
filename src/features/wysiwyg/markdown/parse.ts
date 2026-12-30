@@ -626,11 +626,13 @@ function splitInlineText(
     }
   }
 
-  const overlaps = (a: Span, b: Span) => a.start < b.end && b.start < a.end;
   spans.sort((a, b) => a.start - b.start);
   const chosen: Span[] = [];
   for (const s of spans) {
-    if (!chosen.some((c) => overlaps(c, s))) chosen.push(s);
+    // spans 已按 start 升序、chosen 互不重叠：新 span 只可能与尾部重叠，
+    // O(1) 尾部比较即可（旧 some() 全表扫描在密集 [[w]] 下退化为 O(N^2)）。
+    const last = chosen[chosen.length - 1];
+    if (!last || s.start >= last.end) chosen.push(s);
   }
 
   const nodes: ProseMirrorNodeJson[] = [];
@@ -1076,15 +1078,23 @@ interface ListItemView {
   taskPrefix?: string;
 }
 
-/** 把 taskItem 节点降级为普通 listItem 并还回原始 `[ ] ` 前缀文本（混合列表专用）。 */
+/**
+ * 把 taskItem 节点降级为普通 listItem 并还回原始 `[ ] ` 前缀文本（混合列表专用）。
+ *
+ * 前缀绝不塞进带 marks 的首文本节点：`- [ ] **one**` 若拼成带 bold 的
+ * `[ ] one`，序列化会变成 `**\[ \] one**`；`` - [X] `two` `` 拼进 code
+ * 节点会变成 `` `[X] two` ``，任务语义全毁。首节点带任意 marks 时前缀必须
+ * 作为独立的无 marks 纯文本节点插入索引 0；首节点无 marks 时才可合并。
+ */
 function restoreTaskPrefixAsListItem(view: ListItemView): ProseMirrorNodeJson {
   const children = (view.node.content ?? []).map((child, index) => {
     if (index !== 0 || child.type !== "paragraph" || !view.taskPrefix) return child;
     const prefix = view.taskPrefix;
     const content = child.content ?? [];
     const first = content[0];
+    const firstHasMarks = first?.type === "text" && (first.marks?.length ?? 0) > 0;
     const restored =
-      first?.type === "text"
+      first?.type === "text" && !firstHasMarks
         ? [{ ...first, text: prefix + (first.text ?? "") }, ...content.slice(1)]
         : [{ type: "text", text: prefix }, ...content];
     return { ...child, content: restored };

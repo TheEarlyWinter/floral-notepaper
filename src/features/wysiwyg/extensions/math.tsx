@@ -72,6 +72,101 @@ export function shouldApplySingleDollarMathInputRule(textBeforeMatch: string): b
   return getSingleDollarMathInputBlockReason(textBeforeMatch) === null;
 }
 
+/**
+ * 双美元（`$$...$$`）输入规则边界守卫（与 parse 层 floral_math 同口径）：
+ * - 定界被奇数个反斜杠转义：假闭合 `$$a\$$` 的收尾 `$$` 前是奇数个 `\`，
+ *   绝不能生成 mathBlock（latex 尾部反斜杠计数）；开定界同理看匹配前文本尾部；
+ * - 正文含有效反引号代码跨度：`$$x \`a\` x$$` 不吞代码（逐字输入时代码
+ *   输入规则已把 `` `a` `` 变为 code mark，纯文本侧还需配合 doc 范围检查，
+ *   见 `getDoubleDollarRangeBlockReason`）；
+ * - 正文含 WikiLink（`[[`）或匹配本身处于未闭合 `[[` 内：`$$[[a|$x$]]$$`
+ *   不吞 WikiLink。
+ * 返回阻挡原因（null = 放行），供两条 `$$` 规则与单测共用同一口径。
+ */
+export type DoubleDollarMathInputBlockReason = "escaped-delimiter" | "code-span" | "wiki-link";
+
+function countTrailingBackslashes(text: string): number {
+  let count = 0;
+  for (let i = text.length - 1; i >= 0 && text[i] === "\\"; i--) count++;
+  return count;
+}
+
+/** 文本里是否存在未转义的成对反引号代码跨度（同长度反引号串开闭）。 */
+function hasValidBacktickCodeSpan(text: string): boolean {
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      i++;
+      continue;
+    }
+    let runEnd = i;
+    while (runEnd < text.length && text[runEnd] === "`") runEnd++;
+    const runLength = runEnd - i;
+    // 前导奇数个反斜杠的反引号串是转义字面量，不算代码跨度起点。
+    let backslashes = 0;
+    for (let j = i - 1; j >= 0 && text[j] === "\\"; j--) backslashes++;
+    if (backslashes % 2 === 0) {
+      let j = runEnd;
+      while (j < text.length) {
+        if (text[j] === "`") {
+          let closeEnd = j;
+          while (closeEnd < text.length && text[closeEnd] === "`") closeEnd++;
+          if (closeEnd - j === runLength && closeEnd > j) return true;
+          j = closeEnd;
+        } else {
+          j++;
+        }
+      }
+      return false;
+    }
+    i = runEnd;
+  }
+  return false;
+}
+
+export function getDoubleDollarMathInputBlockReason(
+  latex: string,
+  textBeforeMatch = "",
+): DoubleDollarMathInputBlockReason | null {
+  if (countTrailingBackslashes(latex) % 2 === 1) return "escaped-delimiter";
+  if (countTrailingBackslashes(textBeforeMatch) % 2 === 1) return "escaped-delimiter";
+  if (hasValidBacktickCodeSpan(latex)) return "code-span";
+  if (latex.includes("[[")) return "wiki-link";
+  const lineStart = textBeforeMatch.lastIndexOf("\n") + 1;
+  const lineBefore = textBeforeMatch.slice(lineStart);
+  if (lineBefore.lastIndexOf("[[") > lineBefore.lastIndexOf("]]")) return "wiki-link";
+  return null;
+}
+
+export function shouldApplyDoubleDollarMathInputRule(latex: string, textBeforeMatch = ""): boolean {
+  return getDoubleDollarMathInputBlockReason(latex, textBeforeMatch) === null;
+}
+
+/**
+ * doc 范围侧守卫：逐字输入时 `` `a` `` 可能已被代码输入规则变成 code mark
+ * （定界反引号已从纯文本消失）、`[[..]]` 可能已建成 wikiLink 原子节点，
+ * 纯文本判断会漏检。命中 code mark 或 wikiLink 节点即阻挡 `$$` 规则。
+ */
+export function getDoubleDollarRangeBlockReason(
+  state: Editor["state"],
+  range: { from: number; to: number },
+): DoubleDollarMathInputBlockReason | null {
+  let reason: DoubleDollarMathInputBlockReason | null = null;
+  state.doc.nodesBetween(range.from, range.to, (node) => {
+    if (reason) return false;
+    if (node.type.name === "wikiLink") {
+      reason = "wiki-link";
+      return false;
+    }
+    if (node.isText && node.marks.some((mark) => mark.type.name === "code")) {
+      reason = "code-span";
+      return false;
+    }
+    return true;
+  });
+  return reason;
+}
+
 function buildInlineRaw(latex: string): string {
   return `$${latex}$`;
 }
@@ -648,9 +743,13 @@ export const MathInline = Node.create<MathExtensionOptions>({
       // 独占段落的 $$...$$ 由 parse 层建成 mathBlock，这里只兜底行内插入。
       new InputRule({
         find: /\$\$([^\n]+?)\$\$/,
-        handler: ({ range, match, chain }) => {
+        handler: ({ range, match, state, chain }) => {
           const latex = match[1] ?? "";
           if (!latex) return;
+          // 与 MathBlock 规则同口径的双美元边界守卫：假闭合/代码跨度/WikiLink 不吞。
+          const textBeforeMatch = state.doc.textBetween(0, range.from, "\n", "\n");
+          if (!shouldApplyDoubleDollarMathInputRule(latex, textBeforeMatch)) return;
+          if (getDoubleDollarRangeBlockReason(state, range)) return;
           chain()
             .deleteRange(range)
             .insertContent({
@@ -749,6 +848,10 @@ export const MathBlock = Node.create<MathExtensionOptions>({
           const latex = match[1] ?? "";
           if (!latex.trim()) return;
           if (!state.schema.nodes.mathBlock) return;
+          // 双美元边界守卫：`$$a\$$` 假闭合、含代码跨度、含/重叠 WikiLink 一律拒绝。
+          const textBeforeMatch = state.doc.textBetween(0, range.from, "\n", "\n");
+          if (!shouldApplyDoubleDollarMathInputRule(latex, textBeforeMatch)) return;
+          if (getDoubleDollarRangeBlockReason(state, range)) return;
           chain()
             .deleteRange(range)
             .insertContent({

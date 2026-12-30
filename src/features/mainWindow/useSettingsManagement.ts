@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import type { TFunction } from "i18next";
 import { emit } from "@tauri-apps/api/event";
 import { showToast } from "../../components/Toast";
@@ -20,6 +20,27 @@ import {
 } from "../settings/sidebarOrder";
 import { normalizeTileColor } from "../settings/tileColor";
 import type { AppConfig, ViewMode } from "../settings/types";
+
+/**
+ * 计算主窗口本次设置变更相对上一版最新配置实际变化的字段（增量补丁）。
+ * 防抖持久化只提交补丁叠加最新配置，避免定时器闭包捕获的旧整份快照
+ * 把期间便签 `config-changed` 广播的新字段（如 surfaceFontSize）写回滚（R3 P1）。
+ */
+export function computeSettingsPatch(prev: AppConfig | null, next: AppConfig): Partial<AppConfig> {
+  if (!prev) return { ...next };
+  const patch: Partial<AppConfig> = {};
+  for (const key of Object.keys(next) as Array<keyof AppConfig>) {
+    if (!Object.is(next[key], prev[key])) {
+      (patch as Record<string, unknown>)[key] = next[key];
+    }
+  }
+  return patch;
+}
+
+/** 在此刻最新配置之上叠加待落盘补丁，构成本次持久化提交的整份配置。 */
+export function mergeSettingsPatch(latest: AppConfig | null, patch: Partial<AppConfig>): AppConfig {
+  return { ...latest, ...patch } as AppConfig;
+}
 
 interface UseSettingsManagementOptions {
   t: TFunction;
@@ -63,6 +84,29 @@ export function useSettingsManagement({
   setAboutOpen,
 }: UseSettingsManagementOptions) {
   const settingsSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 最新配置镜像：由 settingsConfig 状态（effect）与每次本地变更/外部合并
+  // （同步写入）实时更新；防抖到期时以它为底叠加 pendingPatch 提交，绝不回滚
+  // 期间 config-changed 合进来的字段，零循环 emit。
+  const latestConfigRef = useRef<AppConfig | null>(null);
+  // 主窗口尚未落盘的局部变更补丁（字段级），定时器到期提取并清空。
+  const pendingPatchRef = useRef<Partial<AppConfig>>({});
+  // 上一次已落盘配置（getConfig 成功/迁移/保存成功时更新），供 viewMode/dataDir 变更判定。
+  const persistedConfigRef = useRef<AppConfig | null>(null);
+  const savedDataDirRef = useRef<string | null>(savedDataDir);
+  // 本批待落盘补丁修改 defaultViewMode 之前的值（仅记录本批首次变更）。
+  const pendingPrevViewModeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (settingsConfig) {
+      latestConfigRef.current = settingsConfig;
+      // 启动引导（useMainWindowSync 的 getConfig）落入此处时以磁盘配置为已落盘基线。
+      if (!persistedConfigRef.current) persistedConfigRef.current = settingsConfig;
+    }
+  }, [settingsConfig]);
+
+  useEffect(() => {
+    savedDataDirRef.current = savedDataDir;
+  }, [savedDataDir]);
 
   const sidebarActionOrder = useMemo(
     () => normalizeOrder(settingsConfig?.sidebarItemOrder, DEFAULT_SIDEBAR_ACTION_ORDER),
@@ -87,6 +131,9 @@ export function useSettingsManagement({
     if (settingsConfig) return;
     try {
       const config = await getConfig();
+      latestConfigRef.current = config;
+      persistedConfigRef.current = config;
+      savedDataDirRef.current = config.dataDir;
       setSettingsConfig(config);
       setSavedDataDir(config.dataDir);
       setViewMode(normalizeViewMode(config.defaultViewMode));
@@ -105,6 +152,9 @@ export function useSettingsManagement({
     if (settingsConfig) return;
     void getConfig()
       .then((config) => {
+        latestConfigRef.current = config;
+        persistedConfigRef.current = config;
+        savedDataDirRef.current = config.dataDir;
         setSettingsConfig(config);
         setSavedDataDir(config.dataDir);
         setViewMode(normalizeViewMode(config.defaultViewMode));
@@ -139,6 +189,9 @@ export function useSettingsManagement({
       try {
         const savedConfig = await migrateDataDir(dir);
         const editedDuringMigration = editRevisionRef.current !== revisionAfterSave;
+        latestConfigRef.current = savedConfig;
+        persistedConfigRef.current = savedConfig;
+        savedDataDirRef.current = savedConfig.dataDir;
         setSettingsConfig(savedConfig);
         setSavedDataDir(savedConfig.dataDir);
         // 数据目录已变：刷新图片基准目录，否则已有笔记图片仍指向旧路径
@@ -167,57 +220,83 @@ export function useSettingsManagement({
     }
   };
 
-  const persistSettings = useCallback(
-    (nextConfig: AppConfig) => {
-      if (settingsSaveTimer.current) {
-        clearTimeout(settingsSaveTimer.current);
-      }
-      settingsSaveTimer.current = setTimeout(async () => {
-        const previousDataDir = savedDataDir ?? nextConfig.dataDir;
-        const previousViewMode = settingsConfig?.defaultViewMode ?? nextConfig.defaultViewMode;
-        const normalizedConfig = {
-          ...nextConfig,
-          defaultViewMode: normalizeViewMode(nextConfig.defaultViewMode),
-          tileColor: normalizeTileColor(nextConfig.tileColor),
-        };
-        try {
-          const savedConfig = await saveConfig(normalizedConfig);
-          setSettingsConfig(savedConfig);
-          setSavedDataDir(savedConfig.dataDir);
-          // 只有默认视图模式本身发生变化时才切换当前视图；
-          // 否则在源码模式下改字号等其它设置也会被弹回默认视图。
-          if (savedConfig.defaultViewMode !== previousViewMode) {
-            setViewMode(normalizeViewMode(savedConfig.defaultViewMode));
-          }
-
-          if (savedConfig.dataDir !== previousDataDir) {
-            const loadedNotes = await refreshNotes();
-            if (loadedNotes[0]) {
-              await loadNote(loadedNotes[0].id);
-            } else {
-              clearCurrentNote();
-            }
-          }
-        } catch (error) {
-          showToast(getErrorMessage(error));
+  // 300ms 防抖持久化：到期时以最新配置为底只叠加尚未落盘的字段补丁提交，
+  // 避免定时器闭包里的旧整份快照把期间收到的外部字段变更（如便签改的
+  // surfaceFontSize=18）按旧值写回回滚（R3 P1）。
+  const persistSettings = useCallback(() => {
+    if (settingsSaveTimer.current) {
+      clearTimeout(settingsSaveTimer.current);
+    }
+    settingsSaveTimer.current = setTimeout(async () => {
+      // 先提取并清空本批补丁：saveConfig 期间的新改动只进新队列，不被本次提交吞掉。
+      const patchToSave = pendingPatchRef.current;
+      pendingPatchRef.current = {};
+      const prevViewModeForBatch = pendingPrevViewModeRef.current;
+      pendingPrevViewModeRef.current = null;
+      const mergedConfig = mergeSettingsPatch(latestConfigRef.current, patchToSave);
+      const previousDataDir =
+        persistedConfigRef.current?.dataDir ?? savedDataDirRef.current ?? mergedConfig.dataDir;
+      const previousViewMode =
+        prevViewModeForBatch ??
+        persistedConfigRef.current?.defaultViewMode ??
+        mergedConfig.defaultViewMode;
+      const normalizedConfig = {
+        ...mergedConfig,
+        defaultViewMode: normalizeViewMode(mergedConfig.defaultViewMode),
+        tileColor: normalizeTileColor(mergedConfig.tileColor),
+      };
+      try {
+        const savedConfig = await saveConfig(normalizedConfig);
+        persistedConfigRef.current = savedConfig;
+        savedDataDirRef.current = savedConfig.dataDir;
+        // 保存期间又有本地新改动时，本地状态以新补丁叠加在落盘结果之上，不丢字段。
+        const settledConfig =
+          Object.keys(pendingPatchRef.current).length > 0
+            ? { ...savedConfig, ...pendingPatchRef.current }
+            : savedConfig;
+        latestConfigRef.current = settledConfig;
+        setSettingsConfig(settledConfig);
+        setSavedDataDir(savedConfig.dataDir);
+        // 只有默认视图模式本身发生变化时才切换当前视图；
+        // 否则在源码模式下改字号等其它设置也会被弹回默认视图。
+        if (savedConfig.defaultViewMode !== previousViewMode) {
+          setViewMode(normalizeViewMode(savedConfig.defaultViewMode));
         }
-      }, 300);
-    },
-    [
-      savedDataDir,
-      settingsConfig?.defaultViewMode,
-      refreshNotes,
-      loadNote,
-      clearCurrentNote,
-      setViewMode,
-    ],
-  );
+
+        if (savedConfig.dataDir !== previousDataDir) {
+          const loadedNotes = await refreshNotes();
+          if (loadedNotes[0]) {
+            await loadNote(loadedNotes[0].id);
+          } else {
+            clearCurrentNote();
+          }
+        }
+      } catch (error) {
+        // 保存失败：把本批补丁还回队列（不覆盖期间的新字段），等下一次变更重试合并。
+        pendingPatchRef.current = { ...patchToSave, ...pendingPatchRef.current };
+        if (pendingPrevViewModeRef.current === null) {
+          pendingPrevViewModeRef.current = prevViewModeForBatch;
+        }
+        showToast(getErrorMessage(error));
+      }
+    }, 300);
+  }, [refreshNotes, loadNote, clearCurrentNote, setViewMode]);
 
   const handleSettingsChange = useCallback(
     (nextConfig: AppConfig) => {
+      const prevLatest = latestConfigRef.current;
+      const patch = computeSettingsPatch(prevLatest, nextConfig);
+      if (Object.keys(patch).length > 0) {
+        if ("defaultViewMode" in patch && pendingPrevViewModeRef.current === null) {
+          pendingPrevViewModeRef.current =
+            prevLatest?.defaultViewMode ?? nextConfig.defaultViewMode;
+        }
+        pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+      }
+      latestConfigRef.current = nextConfig;
       setSettingsConfig(nextConfig);
       void emit("config-changed", nextConfig);
-      persistSettings(nextConfig);
+      persistSettings();
     },
     [persistSettings],
   );
@@ -243,6 +322,8 @@ export function useSettingsManagement({
   return {
     sidebarActionOrder,
     sidebarCategoryOrder,
+    /** 最新配置引用：供 useMainWindowSync 的 config-changed 同步写入同一镜像。 */
+    latestSettingsConfigRef: latestConfigRef,
     handleOpenSettings,
     handleCloseSettings,
     openSettingsFromPalette,

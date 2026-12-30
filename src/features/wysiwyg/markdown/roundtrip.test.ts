@@ -888,6 +888,18 @@ describe("二轮终审：公式解析性能与混合待办", () => {
     expect(maths.length).toBe(800);
   });
 
+  it("密集 6400 次连续 `[[w]]` 解析远低于 100ms（WikiLink 选择线性 O(N)）", () => {
+    const md = "[[w]]".repeat(6400) + "\n";
+    // 先热身一次（模块/正则预热），再计时正式解析。
+    parseMarkdownToDoc(md);
+    const startedAt = performance.now();
+    const doc = parseMarkdownToDoc(md);
+    const elapsedMs = performance.now() - startedAt;
+    expect(elapsedMs).toBeLessThan(100);
+    const links = (doc.content?.[0].content ?? []).filter((n) => n.type === "wikiLink");
+    expect(links.length).toBe(6400);
+  });
+
   it("混合待办列表编辑普通项后勾选前缀一字不丢", () => {
     const md = "- [ ] one\n- plain\n- [X] two\n";
     const parsed = parseMarkdown(md);
@@ -913,5 +925,62 @@ describe("二轮终审：公式解析性能与混合待办", () => {
     firstPara.content[0].text += "!";
     const out = serializeWithPrev(doc, parsed.blocks);
     expect(out).toBe("- [ ] one!\n- plain\n- [x] two\n");
+  });
+
+  it("带格式混合待办：任务前缀独立于 bold/code marks，编辑后逐字节保真", () => {
+    const md = "- [ ] **one**\n- plain\n- [X] `two`\n";
+    const parsed = parseMarkdown(md);
+    expect(parsed.doc.content[0].type).toBe("bulletList");
+    // 前缀必须是独立的无 marks 文本节点，绝不混进 bold/code 节点
+    const items = parsed.doc.content[0].content ?? [];
+    const firstPara = items[0]!.content?.[0];
+    expect(firstPara!.content?.[0]).toMatchObject({ type: "text", text: "[ ] " });
+    expect(firstPara!.content?.[0].marks).toBeUndefined();
+    expect(firstPara!.content?.[1].marks).toEqual([{ type: "bold" }]);
+    const thirdPara = items[2]!.content?.[0];
+    expect(thirdPara!.content?.[0]).toMatchObject({ type: "text", text: "[X] " });
+    expect(thirdPara!.content?.[1].marks).toEqual([{ type: "code" }]);
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+
+    const doc = JSON.parse(JSON.stringify(parsed.doc));
+    const secondItemPara = doc.content[0].content[1].content[0];
+    expect(secondItemPara.content[0].text).toBe("plain");
+    secondItemPara.content[0].text = "plain!";
+    const out = serializeWithPrev(doc, parsed.blocks);
+    expect(out).toBe("- [ ] **one**\n- plain!\n- [X] `two`\n");
+  });
+
+  it("转义美元编辑回写：`\\$x\\$` 追加 `!` 后重解析仍是普通文本、无公式节点", () => {
+    const md = "\\$x\\$\n";
+    const parsed = parseMarkdown(md);
+    const doc = JSON.parse(JSON.stringify(parsed.doc));
+    const textNode = doc.content[0].content[0];
+    expect(textNode).toMatchObject({ type: "text", text: "$x$" });
+    textNode.text += "!";
+    const out = serializeWithPrev(doc, parsed.blocks);
+    expect(out).toBe("\\$x\\$!\n");
+    const reparsed = parseMarkdownToDoc(out);
+    const collect = (nodes: Array<{ type: string; content?: unknown[] }> | undefined): string[] =>
+      (nodes ?? []).flatMap((n) => [
+        n.type,
+        ...collect(n.content as Array<{ type: string; content?: unknown[] }> | undefined),
+      ]);
+    expect(collect(reparsed.content as never)).not.toContain("mathInline");
+    expect(reparsed.content?.[0].content?.[0]).toMatchObject({ type: "text", text: "$x$!" });
+  });
+
+  it("普通单价 `$5` 编辑回写不被转义", () => {
+    const md = "$5\n";
+    const parsed = parseMarkdown(md);
+    const doc = JSON.parse(JSON.stringify(parsed.doc));
+    const textNode = doc.content[0].content[0];
+    expect(textNode).toMatchObject({ type: "text", text: "$5" });
+    textNode.text += "!";
+    const out = serializeWithPrev(doc, parsed.blocks);
+    expect(out).toBe("$5!\n");
+    expect(parseMarkdownToDoc(out).content?.[0].content?.[0]).toMatchObject({
+      type: "text",
+      text: "$5!",
+    });
   });
 });
