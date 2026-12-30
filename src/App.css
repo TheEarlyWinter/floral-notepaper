@@ -571,6 +571,16 @@ input::placeholder {
   padding-left: 1.25rem;
 }
 
+/* 混合待办列表：仅 task-list-item 自身去点，普通列表项保留 disc 圆点；
+   纯待办列表里每项都是 task-list-item，不会多出双圆点/双标记。 */
+.contains-task-list > li.task-list-item {
+  list-style-type: none;
+}
+
+.contains-task-list > li:not(.task-list-item) {
+  list-style-type: disc;
+}
+
 .task-list-item > p {
   display: inline;
   margin: 0;
@@ -951,7 +961,8 @@ input::placeholder {
 .katex .katex-html .katex-newline {
   height: 0.5em;
 }
-.katex .katex-error {
+.katex .katex-error,
+.katex-error {
   color: var(--color-danger, #ef4444);
   font-size: 0.85em;
   font-family: var(--font-mono);

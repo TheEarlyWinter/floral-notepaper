@@ -722,3 +722,89 @@ describe("真机 CUA 回归：段内公式不被 markdown-it 转义规则吃掉�
     expect(serializeMarkdown(parsed.doc)).toBe(md);
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* 11. 终审回归：floral_math 跨代码/Wiki/换行/转义闭合边界（P1-5）        */
+/* ------------------------------------------------------------------ */
+
+describe("终审回归：公式边界不跨越代码跨度与 WikiLink", () => {
+  it("`$5 and `$a$`` 不把代码段内的 $ 当闭合符，保留文本 + code mark", () => {
+    const md = "x $5 and `$a$`\n";
+    const parsed = parseMarkdown(md);
+    const para = parsed.doc.content[0];
+    const children = para.content ?? [];
+    expect(children.filter((n) => n.type === "mathInline")).toHaveLength(0);
+    const codeNode = children.find(
+      (n) =>
+        n.type === "text" && n.text === "$a$" && (n.marks ?? []).some((mk) => mk.type === "code"),
+    );
+    expect(codeNode, JSON.stringify(children)).toBeDefined();
+    const textBefore = children
+      .slice(0, children.indexOf(codeNode!))
+      .map((n) => n.text ?? "")
+      .join("");
+    expect(textBefore).toBe("x $5 and ");
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("纯代码 `$a$` 仍是 code mark 不是公式", () => {
+    const md = "`$a$`\n";
+    const parsed = parseMarkdown(md);
+    const children = parsed.doc.content[0].content ?? [];
+    expect(children.filter((n) => n.type === "mathInline")).toHaveLength(0);
+    expect(
+      children.some(
+        (n) =>
+          n.type === "text" && n.text === "$a$" && (n.marks ?? []).some((mk) => mk.type === "code"),
+      ),
+    ).toBe(true);
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("`[[a|$x$]]` 完整保留为单个 wikiLink 节点，内部 $ 不被切成公式", () => {
+    const md = "x [[a|$x$]]\n";
+    const parsed = parseMarkdown(md);
+    const children = parsed.doc.content[0].content ?? [];
+    const links = children.filter((n) => n.type === "wikiLink");
+    expect(links).toHaveLength(1);
+    expect(links[0].attrs).toMatchObject({ target: "a", label: "$x$", raw: "[[a|$x$]]" });
+    expect(children.filter((n) => n.type === "mathInline")).toHaveLength(0);
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("单美元后反斜杠紧接换行不跨行成公式（`$a\\<LF>b$`）", () => {
+    const md = "x $a\\\nb$\n";
+    const parsed = parseMarkdown(md);
+    const children = parsed.doc.content[0].content ?? [];
+    expect(children.filter((n) => n.type === "mathInline")).toHaveLength(0);
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("`$$a\\$$$` 公式为 `a\\$`（奇数个前导反斜杠的 $$ 不闭合），后接 ` y`", () => {
+    const md = "x $$a\\$$$ y\n";
+    const parsed = parseMarkdown(md);
+    const children = parsed.doc.content[0].content ?? [];
+    const maths = children.filter((n) => n.type === "mathInline");
+    expect(maths).toHaveLength(1);
+    expect(maths[0].attrs).toMatchObject({
+      latex: "a\\$",
+      raw: "$$a\\$$$",
+      display: true,
+    });
+    const afterMath = children
+      .slice(children.indexOf(maths[0]) + 1)
+      .map((n) => n.text ?? "")
+      .join("");
+    expect(afterMath).toBe(" y");
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+
+  it("`$$a\\\\$$` 偶数个前导反斜杠仍是合法闭合，公式为 `a\\\\`", () => {
+    const md = "x $$a\\\\$$ y\n";
+    const parsed = parseMarkdown(md);
+    const maths = (parsed.doc.content[0].content ?? []).filter((n) => n.type === "mathInline");
+    expect(maths).toHaveLength(1);
+    expect(maths[0].attrs?.latex).toBe("a\\\\");
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+});

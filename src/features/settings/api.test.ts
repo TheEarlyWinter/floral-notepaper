@@ -7,6 +7,7 @@ import {
   getConfig,
   normalizeViewMode,
   saveConfig,
+  updateSurfaceFontSize,
 } from "./api";
 import type { AppConfig } from "./types";
 
@@ -131,6 +132,17 @@ describe("settings api", () => {
     await expect(saveConfig(config)).resolves.toBe(config);
 
     expect(invoke).toHaveBeenCalledWith("config_save", { config });
+  });
+
+  test("updates only the surface font size through the partial Rust command", async () => {
+    const config = { surfaceFontSize: 18 } as AppConfig;
+    mockedInvoke.mockResolvedValue(config);
+
+    await expect(updateSurfaceFontSize(18)).resolves.toBe(config);
+
+    expect(invoke).toHaveBeenCalledWith("config_update_surface_font_size", {
+      surfaceFontSize: 18,
+    });
   });
 
   test("checks global shortcut availability through Rust", async () => {

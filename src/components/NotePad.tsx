@@ -29,7 +29,7 @@ import {
   startCurrentWindowResize,
 } from "../features/windows/controls";
 import type { ResizeDirection } from "../features/windows/controls";
-import { getConfig, saveConfig } from "../features/settings/api";
+import { getConfig, updateSurfaceFontSize } from "../features/settings/api";
 import {
   isEquivalentAfterSaveNormalization,
   normalizeContentForSave,
@@ -352,36 +352,14 @@ export function NotePad({
   }, []);
 
   useEffect(() => {
-    const unlisten = listen<{
-      tileColor?: string;
-      tileColorMode?: TileColorMode;
-      surfaceFontSize?: number;
-      tileRenderMarkdown?: boolean;
-      preserveBlankLines?: boolean;
-      tileDesktopOnly?: boolean;
-      tileDoubleClickToEdit?: boolean;
-      tileSaveReturnsToPin?: boolean;
-      noteSurfaceAutoSave?: boolean;
-      imageCompressWebp?: boolean;
-      imageCompressQuality?: number;
-      ctrlWheelZoom?: boolean;
-      autoSaveOnFocusChange?: boolean;
-      trimTrailingWhitespace?: boolean;
-      insertFinalNewline?: boolean;
-    }>("config-changed", (event) => {
+    const unlisten = listen<Partial<AppConfig>>("config-changed", (event) => {
       if (configRef.current) {
-        const nextConfig = { ...configRef.current };
-        if (event.payload.surfaceFontSize != null)
-          nextConfig.surfaceFontSize = event.payload.surfaceFontSize;
-        if (event.payload.ctrlWheelZoom != null)
-          nextConfig.ctrlWheelZoom = event.payload.ctrlWheelZoom;
-        if (event.payload.autoSaveOnFocusChange != null)
-          nextConfig.autoSaveOnFocusChange = event.payload.autoSaveOnFocusChange;
-        if (event.payload.trimTrailingWhitespace != null)
-          nextConfig.trimTrailingWhitespace = event.payload.trimTrailingWhitespace;
-        if (event.payload.insertFinalNewline != null)
-          nextConfig.insertFinalNewline = event.payload.insertFinalNewline;
-        configRef.current = nextConfig;
+        // 将 payload 全部非 undefined 字段完整合并进 configRef，避免只同步少数字段
+        // 时 tileColor/tileRenderMarkdown 等字段在后续整份回写时被旧值覆盖。
+        const definedFields = Object.fromEntries(
+          Object.entries(event.payload).filter(([, value]) => value !== undefined),
+        ) as Partial<AppConfig>;
+        configRef.current = { ...configRef.current, ...definedFields };
       }
       const mode = event.payload.tileColorMode ?? tileColorModeRef.current;
       const raw = event.payload.tileColor ?? tileColorRawRef.current;
@@ -461,8 +439,8 @@ export function NotePad({
   const saveNote = useCallback(async () => {
     const run = async () => {
       const currentNoteId = editingNoteIdRef.current;
-      const existingCategory =
-        notesRef.current.find((n) => n.id === currentNoteId)?.category ?? "收件箱";
+      const existingNote = notesRef.current.find((n) => n.id === currentNoteId);
+      const existingCategory = existingNote?.category ?? "收件箱";
       // 任务真正执行时读取最新内容，避免排队期间旧闭包覆盖新输入
       const savedContent = contentValueRef.current;
       const savedTitle = titleValueRef.current;
@@ -472,7 +450,14 @@ export function NotePad({
         savedContent,
         resolveContentSaveOptions(configRef.current),
       );
-      const request = { title: savedTitle, content: contentToSave, category: existingCategory };
+      const request = {
+        title: savedTitle,
+        content: contentToSave,
+        category: existingCategory,
+        // 便签编辑不管理 tags/pinned，显式保留已有笔记的值（与后端可选字段双保险），
+        // 避免整份保存把标签清空、固定状态复位。
+        ...(existingNote ? { tags: existingNote.tags, pinned: existingNote.pinned } : {}),
+      };
       const note = currentNoteId
         ? await updateNote(currentNoteId, request)
         : await createNote(request);
@@ -555,6 +540,9 @@ export function NotePad({
     () => Boolean(editingNoteId || title.trim() || content.trim()),
     [content, editingNoteId, title],
   );
+  // window.blur 监听只注册一次，经 ref 读最新 hasDraftContent，避免随每次输入重绑/读过期闭包。
+  const hasDraftContentRef = useRef(hasDraftContent);
+  hasDraftContentRef.current = hasDraftContent;
 
   const { dir: imageBaseDir } = useImageBaseDir();
 
@@ -673,7 +661,7 @@ export function NotePad({
   handleSaveRef.current = handleSave;
 
   // Ctrl+滚轮缩放便签字号：立即更新本地字号（同步 ref 防连滚丢步），
-  // 配置经防抖后用完整配置回写（便签窗口没有主窗口的设置持久化通道）。
+  // 防抖到期后只走局部字号保存接口，避免整份配置回写覆盖其它窗口的并发改动。
   const editorActive = mode === "new" && surfaceMode === "pad";
   const handleSurfaceFontZoom = useCallback((direction: 1 | -1) => {
     const currentSize = configRef.current?.surfaceFontSize ?? surfaceFontSizeRef.current;
@@ -682,14 +670,17 @@ export function NotePad({
     surfaceFontSizeRef.current = nextSize;
     setSurfaceFontSize(nextSize);
     if (!configRef.current) return;
-    const nextConfig = { ...configRef.current, surfaceFontSize: nextSize };
-    configRef.current = nextConfig;
+    configRef.current = { ...configRef.current, surfaceFontSize: nextSize };
     if (configSaveTimerRef.current !== undefined) {
       window.clearTimeout(configSaveTimerRef.current);
     }
     configSaveTimerRef.current = window.setTimeout(() => {
       configSaveTimerRef.current = undefined;
-      void saveConfig(nextConfig).catch((error) => showToast(getErrorMessage(error)));
+      void updateSurfaceFontSize(surfaceFontSizeRef.current)
+        .then((latestConfig) => {
+          configRef.current = latestConfig;
+        })
+        .catch((error) => showToast(getErrorMessage(error)));
     }, 250);
   }, []);
 
@@ -723,6 +714,25 @@ export function NotePad({
       if (statusRef.current !== "dirty") return;
       void handleSaveRef.current({ isAutoSave: true });
     }, 0);
+  }, []);
+
+  // 窗口整体失焦（Alt+Tab 等）时编辑区 blur 不会以 document.hasFocus() 为真到达
+  // handleEditorBlur，故单独监听 window.blur：条件齐备时经既有串行保存队列落盘。
+  // handleEditorBlur 的 !document.hasFocus() 守卫仍保留，防止与本监听双触发。
+  useEffect(() => {
+    const handleWindowBlur = () => {
+      if (!configRef.current?.autoSaveOnFocusChange) return;
+      if (modeRef.current !== "new") return;
+      if (surfaceModeRef.current !== "pad") return;
+      if (statusRef.current !== "dirty") return;
+      if (!hasDraftContentRef.current()) return;
+      void handleSaveRef.current({ isAutoSave: true });
+    };
+
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("blur", handleWindowBlur);
+    };
   }, []);
 
   const clearPendingTileDrag = useCallback(() => {

@@ -53,8 +53,9 @@ describe("MarkdownPreview", () => {
     );
 
     expect(markup).toContain("contains-task-list");
-    expect(markup).toContain("list-none");
-    expect(markup).not.toContain("list-disc");
+    // ul 保留 list-disc（供混合列表普通项圆点），list-none 只落在 task-list-item 上。
+    expect(markup).toContain("task-list-item list-none");
+    expect(markup).toContain("list-disc");
     expect(markup).toContain('data-task-checked="true"');
     expect(markup).toContain('data-task-checked="false"');
     expect(markup).toContain("task-list-item-text");
@@ -64,6 +65,29 @@ describe("MarkdownPreview", () => {
     const nestedUlIdx = markup.indexOf('<ul class="contains-task-list', checkedTextIdx);
     expect(checkedTextIdx).toBeGreaterThan(-1);
     expect(nestedUlIdx).toBeGreaterThan(checkedTextIdx);
+  });
+
+  test("keeps disc bullets on plain items in a mixed task list while task items stay marker-free", () => {
+    const markup = renderToStaticMarkup(
+      <MarkdownPreview
+        content={"- 普通项\n- [ ] 待办项\n- 另一普通项"}
+        onContentChange={() => {}}
+      />,
+    );
+
+    expect(markup).toContain("contains-task-list");
+    // ul 仍是 disc 列表：普通 <li> 继承圆点（不带 list-none），不被整表样式误伤。
+    const plainItem = markup.match(/<li class="[^"]*">普通项<\/li>/)?.[0] ?? "";
+    expect(plainItem).not.toBe("");
+    expect(plainItem).not.toContain("list-none");
+    expect(plainItem).not.toContain("task-list-item");
+    // 待办项自身 list-none，只挂 task-list-item，不与 disc 双标记。
+    expect(markup).toMatch(
+      /<li class="task-list-item list-none[^"]*"[^>]*data-task-checked="false"/,
+    );
+    // 图片无关项仍正常渲染（确认 ul 结构未被破坏）。
+    expect(markup).toContain("待办项");
+    expect(markup).toContain("另一普通项");
   });
 
   test("renders a relative external Markdown image through the approved asset base", () => {

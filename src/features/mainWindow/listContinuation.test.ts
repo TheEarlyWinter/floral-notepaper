@@ -89,6 +89,58 @@ describe("computeListContinuation", () => {
     expect(computeListContinuation("- [ ] 任务", 2, 2)).toBeNull();
     expect(computeListContinuation("- [ ] 任务", 6, 8)).toBeNull();
   });
+
+  test("does not continue lists inside fenced code blocks (incl. pseudo-close and blockquote fences)", () => {
+    const tildeFenced = "~~~\n- a";
+    expect(computeListContinuation(tildeFenced, tildeFenced.length, tildeFenced.length)).toBeNull();
+
+    // `~~~abc` 不是闭合围栏，光标行仍在围栏内部。
+    const pseudoClosed = "~~~\n~~~abc\n- a";
+    expect(
+      computeListContinuation(pseudoClosed, pseudoClosed.length, pseudoClosed.length),
+    ).toBeNull();
+
+    const backtickFenced = "```\n- a";
+    expect(
+      computeListContinuation(backtickFenced, backtickFenced.length, backtickFenced.length),
+    ).toBeNull();
+
+    const quotedFenced = "> ~~~\n> - a";
+    expect(
+      computeListContinuation(quotedFenced, quotedFenced.length, quotedFenced.length),
+    ).toBeNull();
+
+    // 真闭合之后恢复正常续行。
+    const afterClose = "~~~\ncode\n~~~\n- a";
+    expect(
+      computeListContinuation(afterClose, afterClose.length, afterClose.length)?.insertText,
+    ).toBe("\n- ");
+  });
+
+  test("stops ordered continuation at the nine-digit CommonMark limit", () => {
+    const atLimit = "999999999. a";
+    expect(computeListContinuation(atLimit, atLimit.length, atLimit.length)).toBeNull();
+
+    const atLimitDelim = "999999999) a";
+    expect(
+      computeListContinuation(atLimitDelim, atLimitDelim.length, atLimitDelim.length),
+    ).toBeNull();
+
+    const orderedTaskAtLimit = "999999999. [ ] a";
+    expect(
+      computeListContinuation(
+        orderedTaskAtLimit,
+        orderedTaskAtLimit.length,
+        orderedTaskAtLimit.length,
+      ),
+    ).toBeNull();
+
+    const justBelowLimit = "999999998. a";
+    expect(
+      computeListContinuation(justBelowLimit, justBelowLimit.length, justBelowLimit.length)
+        ?.insertText,
+    ).toBe("\n999999999. ");
+  });
 });
 
 describe("applyTaskListFormat", () => {

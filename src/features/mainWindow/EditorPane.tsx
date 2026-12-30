@@ -182,30 +182,34 @@ export function EditorPane({
 
   // Ctrl+滚轮缩放接管三处编辑面：源码 textarea、WYSIWYG 滚动容器、分栏/预览滚动容器。
   // 视图模式切换会重挂对应元素，remountKey 变化后重新绑定；WYSIWYG 还随笔记切换重挂。
+  // attachKey 同时纳入编辑 DOM 实际存在状态（selectedId/noteTransitionKey/isLoading）：
+  // 三个 hook 共用同一键，从「无笔记」空态切进任意笔记后 DOM 才被创建，
+  // 键变化保证监听立即挂到新元素上（Ctrl+滚轮缩放、禁用时拦截整页缩放均生效）。
   const emptyWysiwygScrollRef = useRef<HTMLDivElement | null>(null);
   const effectiveWysiwygScrollRef = wysiwygScrollRef ?? emptyWysiwygScrollRef;
   const ctrlWheelZoomActive = ctrlWheelZoomEnabled !== false;
   const handleFontZoom = onEditorFontZoom ?? (() => undefined);
+  const ctrlWheelZoomAttachKey = `${effectiveViewMode}:${selectedId ?? "none"}:${isLoading}:${noteTransitionKey}`;
   useCtrlWheelZoom(
     contentRef,
     effectiveViewMode === "edit" || effectiveViewMode === "split",
     ctrlWheelZoomActive,
     handleFontZoom,
-    effectiveViewMode,
+    ctrlWheelZoomAttachKey,
   );
   useCtrlWheelZoom(
     effectiveWysiwygScrollRef,
     effectiveViewMode === "wysiwyg",
     ctrlWheelZoomActive,
     handleFontZoom,
-    `${effectiveViewMode}:${selectedId ?? "none"}:${noteTransitionKey}`,
+    ctrlWheelZoomAttachKey,
   );
   useCtrlWheelZoom(
     previewScrollRef,
     effectiveViewMode === "preview" || effectiveViewMode === "split",
     ctrlWheelZoomActive,
     handleFontZoom,
-    effectiveViewMode,
+    ctrlWheelZoomAttachKey,
   );
 
   useEffect(() => {

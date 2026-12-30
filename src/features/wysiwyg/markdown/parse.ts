@@ -49,6 +49,114 @@ const md = new MarkdownIt({
   breaks: false,
 });
 
+/* ------------------------------------------------------------------ */
+/* floral_math 边界保护：有效代码跨度 / WikiLink 跨度 / 转义奇偶性       */
+/* ------------------------------------------------------------------ */
+
+interface InlineSpanRange {
+  start: number;
+  end: number;
+}
+
+function countPrecedingBackslashes(src: string, pos: number): number {
+  let count = 0;
+  for (let i = pos - 1; i >= 0 && src[i] === "\\"; i--) count++;
+  return count;
+}
+
+function isEscapedAt(src: string, pos: number): boolean {
+  return countPrecedingBackslashes(src, pos) % 2 === 1;
+}
+
+/**
+ * 识别有效反引号代码跨度（CommonMark 等长反引号运行配对；被奇数个反斜杠转义的
+ * 反引号不算分隔符）。无闭合运行的反引号串只是普通文本，不产生跨度。
+ */
+function findBacktickCodeSpans(src: string, start: number, end: number): InlineSpanRange[] {
+  const spans: InlineSpanRange[] = [];
+  let i = start;
+  while (i < end) {
+    if (src[i] !== "`" || isEscapedAt(src, i)) {
+      i++;
+      continue;
+    }
+    let runEnd = i;
+    while (runEnd < end && src[runEnd] === "`") runEnd++;
+    const runLength = runEnd - i;
+
+    let j = runEnd;
+    let closeStart = -1;
+    let closeEnd = -1;
+    while (j < end) {
+      if (src[j] === "`") {
+        let k = j;
+        while (k < end && src[k] === "`") k++;
+        if (k - j === runLength) {
+          closeStart = j;
+          closeEnd = k;
+          break;
+        }
+        j = k;
+      } else {
+        j++;
+      }
+    }
+
+    if (closeStart === -1) {
+      i = runEnd;
+      continue;
+    }
+    spans.push({ start: i, end: closeEnd });
+    i = closeEnd;
+  }
+  return spans;
+}
+
+/** 识别 `[[...]]` WikiLink 跨度；落在反引号代码跨度内（或与之重叠）的 `[[...]]` 不算。 */
+function findWikiLinkSpans(
+  src: string,
+  start: number,
+  end: number,
+  codeSpans: InlineSpanRange[],
+): InlineSpanRange[] {
+  const spans: InlineSpanRange[] = [];
+  const wikiRe = /\[\[([^\]|\n]+?)(?:\|([^\]\n]*?))?\]\]/g;
+  wikiRe.lastIndex = start;
+  let m: RegExpExecArray | null;
+  while ((m = wikiRe.exec(src)) !== null) {
+    const spanStart = m.index;
+    const spanEnd = spanStart + m[0].length;
+    if (spanStart >= end) break;
+    if (spanEnd <= end && !codeSpans.some((c) => spanStart < c.end && c.start < spanEnd)) {
+      spans.push({ start: spanStart, end: spanEnd });
+    }
+    if (m[0].length === 0) wikiRe.lastIndex++;
+  }
+  return spans;
+}
+
+function spanOverlapsAny(start: number, end: number, spans: InlineSpanRange[]): boolean {
+  return spans.some((s) => start < s.end && s.start < end);
+}
+
+function isInsideAnySpan(pos: number, spans: InlineSpanRange[]): boolean {
+  return spans.some((s) => pos >= s.start && pos < s.end);
+}
+
+/**
+ * 手写查找真闭合 `$$`：候选前的连续反斜杠为奇数个视为被转义（跳过），偶数个是真闭合。
+ * 例：`$$a\$$$` 的闭合在最后一个 `$$`（首个候选的第一个 `$` 被 `\` 转义）；
+ * `$$a\\$$` 的 `$$` 前是两个反斜杠，仍是合法闭合。
+ */
+function findDisplayMathClose(src: string, from: number, end: number): number {
+  let idx = src.indexOf("$$", from);
+  while (idx !== -1 && idx + 2 <= end) {
+    if (!isEscapedAt(src, idx)) return idx;
+    idx = src.indexOf("$$", idx + 1);
+  }
+  return -1;
+}
+
 // 在 markdown-it 的 escape 规则之前捕获行内 `$...$` 与段内 `$$...$$`，
 // 避免 LaTeX 里的 `\\`（矩阵/多行换行）、`\_`、`\{`、`\*` 被 CommonMark 转义规则吃掉反斜杠。
 md.inline.ruler.before("escape", "floral_math", (state, silent) => {
@@ -57,10 +165,23 @@ md.inline.ruler.before("escape", "floral_math", (state, silent) => {
   const src = state.src;
   if (src.charCodeAt(pos) !== 0x24 /* '$' */) return false;
 
+  // 边界保护：当前 `$` 若落在有效 WikiLink 跨度或反引号代码跨度内部，直接拒绝，
+  // 避免 `[[a|$x$]]` 被先切碎、代码段内的 `$` 被误判为公式定界符。
+  const codeSpans = findBacktickCodeSpans(src, 0, max);
+  const wikiSpans = findWikiLinkSpans(src, 0, max, codeSpans);
+  if (isInsideAnySpan(pos, wikiSpans) || isInsideAnySpan(pos, codeSpans)) return false;
+
   // 优先匹配段内 `$$...$$`（可跨软换行）
   if (pos + 1 < max && src.charCodeAt(pos + 1) === 0x24) {
-    const close = src.indexOf("$$", pos + 2);
+    const close = findDisplayMathClose(src, pos + 2, max);
     if (close !== -1 && close + 2 <= max && close > pos + 2) {
+      // 候选区间跨越/切入代码或 WikiLink 跨度（闭合符在跨度内亦然）→ 整体拒绝。
+      if (
+        spanOverlapsAny(pos, close + 2, codeSpans) ||
+        spanOverlapsAny(pos, close + 2, wikiSpans)
+      ) {
+        return false;
+      }
       const latex = src.slice(pos + 2, close);
       if (latex.trim() !== "") {
         if (!silent) {
@@ -86,6 +207,8 @@ md.inline.ruler.before("escape", "floral_math", (state, silent) => {
   while (j < max) {
     const c = src[j];
     if (c === "\\") {
+      // 反斜杠紧接换行：绝不跳过换行，否则单美元公式会错误跨行（`$a\<LF>b$`）。
+      if (src[j + 1] === "\n") break;
       j += 2;
       continue;
     }
@@ -97,6 +220,11 @@ md.inline.ruler.before("escape", "floral_math", (state, silent) => {
     j++;
   }
   if (found === -1) return false;
+
+  // 候选区间跨越/切入代码或 WikiLink 跨度（如 `$5 and \`$a$\`` 的闭合落在代码段内）→ 整体拒绝。
+  if (spanOverlapsAny(pos, found + 1, codeSpans) || spanOverlapsAny(pos, found + 1, wikiSpans)) {
+    return false;
+  }
 
   const before = src[found - 1];
   const afterClose = found + 1 < max ? src[found + 1] : undefined;
@@ -296,8 +424,15 @@ interface MathSpan {
 
 function scanMath(text: string): MathSpan[] {
   const spans: MathSpan[] = [];
+  // 与 floral_math 同口径：文本内的代码跨度/WikiLink 跨度是公式禁区，双保险防切碎。
+  const codeSpans = findBacktickCodeSpans(text, 0, text.length);
+  const wikiSpans = findWikiLinkSpans(text, 0, text.length, codeSpans);
   let i = 0;
   while (i < text.length) {
+    if (isInsideAnySpan(i, wikiSpans) || isInsideAnySpan(i, codeSpans)) {
+      i++;
+      continue;
+    }
     const ch = text[i];
     if (ch === "\\") {
       i += 2;
@@ -307,10 +442,14 @@ function scanMath(text: string): MathSpan[] {
       i++;
       continue;
     }
-    // 块级 $$：同行或跨行，先找闭合 $$
+    // 块级 $$：同行或跨行，先找闭合 $$（手写扫描前导反斜杠奇偶性，奇数个不算闭合）。
     if (text[i + 1] === "$") {
-      const close = text.indexOf("$$", i + 2);
-      if (close !== -1) {
+      const close = findDisplayMathClose(text, i + 2, text.length);
+      if (
+        close !== -1 &&
+        !spanOverlapsAny(i, close + 2, codeSpans) &&
+        !spanOverlapsAny(i, close + 2, wikiSpans)
+      ) {
         const latex = text.slice(i + 2, close);
         spans.push({
           start: i,
@@ -332,6 +471,8 @@ function scanMath(text: string): MathSpan[] {
       while (j < text.length) {
         const c = text[j];
         if (c === "\\") {
+          // 反斜杠紧接换行时绝不跳过换行，单美元公式不跨行。
+          if (text[j + 1] === "\n") break;
           j += 2;
           continue;
         }
@@ -356,7 +497,9 @@ function scanMath(text: string): MathSpan[] {
           before !== " " &&
           before !== "\t" &&
           !(followedByDigit && innerHasSpaceAndDigit) &&
-          inner.trim() !== ""
+          inner.trim() !== "" &&
+          !spanOverlapsAny(i, found + 1, codeSpans) &&
+          !spanOverlapsAny(i, found + 1, wikiSpans)
         ) {
           spans.push({
             start: i,

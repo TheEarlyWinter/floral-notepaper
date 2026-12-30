@@ -342,7 +342,9 @@ const staticComponents: Components = {
       <ul
         className={
           isTaskList
-            ? "contains-task-list text-ink-soft leading-[var(--editor-line-height)] list-none pl-0"
+            ? // 混合列表：ul 保留 disc，普通 <li> 继续继承圆点；仅 task-list-item
+              // 自身以 list-none 去点（见 ListItem），纯待办列表缩进与普通列表对齐。
+              "contains-task-list ml-4 text-ink-soft leading-[var(--editor-line-height)] list-disc list-outside marker:text-bamboo/40"
             : "ml-4 text-ink-soft leading-[var(--editor-line-height)] list-disc list-outside marker:text-bamboo/40"
         }
       >
@@ -502,7 +504,7 @@ function ListItem({
 
   return (
     <li
-      className={`task-list-item relative text-ink-soft leading-[var(--editor-line-height)] ${taskText ? "pr-6" : ""}`}
+      className={`task-list-item list-none relative text-ink-soft leading-[var(--editor-line-height)] ${taskText ? "pr-6" : ""}`}
       data-task-checked={checkedProp === "true" ? "true" : "false"}
     >
       {children}

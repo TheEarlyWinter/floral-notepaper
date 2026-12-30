@@ -16,6 +16,10 @@ export function saveConfig(config: AppConfig): Promise<AppConfig> {
   return invoke("config_save", { config });
 }
 
+export function updateSurfaceFontSize(surfaceFontSize: number): Promise<AppConfig> {
+  return invoke("config_update_surface_font_size", { surfaceFontSize });
+}
+
 export function checkGlobalShortcut(shortcut: string): Promise<ShortcutCheckResult> {
   return invoke("global_shortcut_check", { shortcut });
 }

@@ -1,3 +1,8 @@
+import { isOffsetInsideFencedCodeBlock } from "./contentNormalization";
+
+/** CommonMark 有序列表序号最多 9 位数字，递增超过上限时不再续行。 */
+const MAX_ORDERED_LIST_NUMBER = 999_999_999;
+
 export interface TextEditPlan {
   replaceStart: number;
   replaceEnd: number;
@@ -31,6 +36,10 @@ export function computeListContinuation(
   const lineEnd = nextNewline === -1 ? value.length : nextNewline;
   const line = value.slice(lineStart, lineEnd);
 
+  // 光标行在围栏代码块内部（含 `> ~~~` 引用围栏、`~~~abc` 伪闭合未闭合场景）时不续行，
+  // 复用 contentNormalization 的严谨围栏状态机。
+  if (isOffsetInsideFencedCodeBlock(value, selectionStart)) return null;
+
   if (HORIZONTAL_RULE_RE.test(line)) return null;
 
   const cursorInLine = selectionStart - lineStart;
@@ -49,6 +58,8 @@ export function computeListContinuation(
         cursorEnd: lineStart,
       };
     }
+    const orderedMarker = marker.match(/^(\d+)([.)])$/);
+    if (orderedMarker && Number(orderedMarker[1]) + 1 > MAX_ORDERED_LIST_NUMBER) return null;
     const insertText = `\n${indent}${nextMarkerForTask(marker)} [ ] `;
     const nextCursor = selectionStart + insertText.length;
     return {
@@ -99,7 +110,9 @@ export function computeListContinuation(
         cursorEnd: lineStart,
       };
     }
-    const insertText = `\n${indent}${Number(digits) + 1}${delim} `;
+    const nextNumber = Number(digits) + 1;
+    if (nextNumber > MAX_ORDERED_LIST_NUMBER) return null;
+    const insertText = `\n${indent}${nextNumber}${delim} `;
     const nextCursor = selectionStart + insertText.length;
     return {
       replaceStart: selectionStart,
