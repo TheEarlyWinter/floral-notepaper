@@ -1277,3 +1277,96 @@ fn config_store_reads_and_writes_config_without_initializing_sqlite() {
         "config_store must not initialize floral.db"
     );
 }
+
+#[test]
+fn default_config_uses_wysiwyg_view_mode() {
+    let store = test_store("default-view-mode");
+    let config = store.default_config();
+    assert_eq!(config.default_view_mode, super::config::default_view_mode());
+    assert_eq!(config.default_view_mode, "wysiwyg");
+}
+
+#[test]
+fn app_config_deserialization_defaults_missing_view_mode_to_wysiwyg() {
+    let json = r#"{
+  "globalShortcut": "Ctrl+Space",
+  "closeToTray": true,
+  "autostart": false
+}"#;
+    let parsed: AppConfig =
+        serde_json::from_str(json).expect("deserialize config without defaultViewMode");
+    assert_eq!(parsed.default_view_mode, "wysiwyg");
+}
+
+#[test]
+fn load_config_preserves_legacy_view_modes() {
+    for legacy in ["edit", "split", "preview"] {
+        let store = test_store(&format!("legacy-view-mode-{legacy}"));
+        fs::create_dir_all(store.config_dir.as_path()).expect("create config dir");
+        fs::write(
+            store.config_path(),
+            format!(
+                r#"{{
+  "globalShortcut": "Ctrl+Space",
+  "closeToTray": true,
+  "autostart": false,
+  "defaultViewMode": "{legacy}"
+}}"#
+            ),
+        )
+        .expect("write legacy view mode config");
+
+        let loaded = store.load_config().expect("load legacy view mode config");
+        assert_eq!(loaded.default_view_mode, legacy);
+
+        let reloaded = store.load_config().expect("reload legacy view mode config");
+        assert_eq!(
+            reloaded.default_view_mode, legacy,
+            "legal legacy view mode must be kept as-is on disk"
+        );
+    }
+}
+
+#[test]
+fn normalizes_invalid_or_empty_view_mode_to_wysiwyg() {
+    for invalid in ["", "foo", "WYSIWYG", " split "] {
+        let store = test_store(&format!(
+            "invalid-view-mode-{}",
+            invalid.trim().to_lowercase().replace(' ', "_")
+        ));
+        fs::create_dir_all(store.config_dir.as_path()).expect("create config dir");
+        fs::write(
+            store.config_path(),
+            format!(
+                r#"{{
+  "globalShortcut": "Ctrl+Space",
+  "closeToTray": true,
+  "autostart": false,
+  "defaultViewMode": "{invalid}"
+}}"#
+            ),
+        )
+        .expect("write invalid view mode config");
+
+        let loaded = store.load_config().expect("load invalid view mode config");
+        assert_eq!(
+            loaded.default_view_mode, "wysiwyg",
+            "invalid view mode {invalid:?} should normalize to wysiwyg"
+        );
+    }
+
+    let store = test_store("normalize-view-mode-on-save");
+    let mut config = store.default_config();
+    config.default_view_mode = "something-else".into();
+    let saved = store.save_config(config).expect("save invalid view mode");
+    assert_eq!(saved.default_view_mode, "wysiwyg");
+    let reloaded = store.load_config().expect("reload normalized config");
+    assert_eq!(reloaded.default_view_mode, "wysiwyg");
+
+    let mut config = store.default_config();
+    config.default_view_mode = "edit".into();
+    let saved = store.save_config(config).expect("save legal edit mode");
+    assert_eq!(saved.default_view_mode, "edit");
+    let reloaded = store.load_config().expect("reload legal edit mode");
+    assert_eq!(reloaded.default_view_mode, "edit");
+}

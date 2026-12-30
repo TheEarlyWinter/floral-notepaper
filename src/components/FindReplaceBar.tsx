@@ -22,6 +22,27 @@ export interface FindReplaceBarProps {
   onContentChange: (nextContent: string) => void;
   onHighlightChange?: (state: FindHighlightState | null) => void;
   onClose: () => void;
+  /**
+   * 编辑器模式。默认 "textarea"（edit/split 的原生行为不变）；
+   * "wysiwyg" 时导航/替换/全部替换走下方回调（由 Tiptap 事务执行以支持一次撤销），
+   * 且打开时用 getSelectedText() 预填搜索词；textarea 为 null 时不静默改动正文。
+   */
+  mode?: "textarea" | "wysiwyg";
+  /** wysiwyg 模式：导航到匹配偏移（start/end 为 Markdown UTF-16 偏移）。 */
+  onNavigateMatch?: (match: { start: number; end: number }, index: number) => void;
+  /** wysiwyg 模式：替换单个匹配（走编辑器事务，支持一次撤销）。 */
+  onReplaceMatch?: (match: { start: number; end: number }, replacement: string) => void;
+  /** wysiwyg 模式：全部替换（编辑器侧批量重写并保持一次撤销）。 */
+  onReplaceAll?: (replacement: string) => void;
+  /** wysiwyg 模式：取当前选区文本，打开查找时优先预填。 */
+  getSelectedText?: () => string;
+}
+
+/** wysiwyg 模式打开时从当前选区预填搜索词：优先回调，其次走 textarea 选区（与 textarea 路径一致的过滤）。 */
+export function resolveInitialFindQuery(selectedText: string | null | undefined): string | null {
+  if (!selectedText) return null;
+  if (selectedText.includes("\n") || selectedText.length > 200) return null;
+  return selectedText;
 }
 
 export interface FindInputKeyEvent {
@@ -107,7 +128,13 @@ export function FindReplaceBar({
   onContentChange,
   onHighlightChange,
   onClose,
+  mode = "textarea",
+  onNavigateMatch,
+  onReplaceMatch,
+  onReplaceAll,
+  getSelectedText,
 }: FindReplaceBarProps) {
+  const isWysiwyg = mode === "wysiwyg";
   const { t } = useTranslation();
   const [query, setQuery] = useState(initialQuery);
   const [replacement, setReplacement] = useState("");
@@ -138,6 +165,11 @@ export function FindReplaceBar({
   // Focus input and optionally seed query from editor selection when opened or re-triggered.
   useEffect(() => {
     if (!open) return;
+    // wysiwyg 模式优先取编辑器选区文本（contentRef 为 null 时 textarea 路径拿不到选区）。
+    if (isWysiwyg && getSelectedText) {
+      const seeded = resolveInitialFindQuery(getSelectedText());
+      if (seeded) setQuery(seeded);
+    }
     const textarea = contentRef.current;
     if (textarea && typeof document !== "undefined" && document.activeElement === textarea) {
       const start = textarea.selectionStart;
@@ -174,8 +206,14 @@ export function FindReplaceBar({
     const cursorOffset = contentRef.current?.selectionStart ?? 0;
     const nextIdx = findInitialMatchIndex(result.matches, cursorOffset);
     setActiveIndex(nextIdx);
-    selectAndScrollTextareaMatch(contentRef.current, result.matches[nextIdx]);
-  }, [caseSensitive, contentRef, open, query, regex]);
+    // wysiwyg 下 textarea 为 null，走回调把 Markdown 偏移交给编辑器定位（映射在编辑器侧）。
+    if (isWysiwyg && onNavigateMatch) {
+      const match = result.matches[nextIdx];
+      onNavigateMatch({ start: match.start, end: match.end }, nextIdx);
+    } else {
+      selectAndScrollTextareaMatch(contentRef.current, result.matches[nextIdx]);
+    }
+  }, [caseSensitive, contentRef, isWysiwyg, onNavigateMatch, open, query, regex]);
 
   // Keep activeIndex in bounds if note content changes while the bar is open.
   useEffect(() => {
@@ -225,9 +263,14 @@ export function FindReplaceBar({
       if (regexError || matches.length === 0) return;
       const nextIdx = stepMatchIndex(activeIndex, matches.length, direction);
       setActiveIndex(nextIdx);
-      selectAndScrollTextareaMatch(contentRef.current, matches[nextIdx]);
+      if (isWysiwyg && onNavigateMatch) {
+        const match = matches[nextIdx];
+        onNavigateMatch({ start: match.start, end: match.end }, nextIdx);
+      } else {
+        selectAndScrollTextareaMatch(contentRef.current, matches[nextIdx]);
+      }
     },
-    [activeIndex, contentRef, matches, regexError],
+    [activeIndex, contentRef, isWysiwyg, matches, onNavigateMatch, regexError],
   );
 
   const handleReplaceCurrent = useCallback(() => {
@@ -238,6 +281,22 @@ export function FindReplaceBar({
       regex,
     });
     if (!replaced.replaced) return;
+
+    // wysiwyg 模式：走编辑器回调执行替换（一次事务可撤销），不写 onContentChange 字符串，
+    // 避免正文变了却无可见选区/撤销步（回调内部经 onUpdate 同步 content + markDirty）。
+    if (isWysiwyg && onReplaceMatch) {
+      onReplaceMatch({ start: replaced.start, end: replaced.end }, replaced.substitute);
+      const afterResult = findMatches(replaced.nextContent, query, { caseSensitive, regex });
+      if (!afterResult.error && afterResult.matches.length > 0) {
+        const nextIdx = findInitialMatchIndex(afterResult.matches, replaced.replacedEndOffset);
+        setActiveIndex(nextIdx);
+        const next = afterResult.matches[nextIdx];
+        onNavigateMatch?.({ start: next.start, end: next.end }, nextIdx);
+      } else {
+        setActiveIndex(-1);
+      }
+      return;
+    }
 
     applyTextareaEditWithUndo(
       contentRef.current,
@@ -261,8 +320,11 @@ export function FindReplaceBar({
     caseSensitive,
     content,
     contentRef,
+    isWysiwyg,
     matches,
     onContentChange,
+    onNavigateMatch,
+    onReplaceMatch,
     query,
     regex,
     regexError,
@@ -276,6 +338,14 @@ export function FindReplaceBar({
       regex,
     });
     if (result.error || result.count === 0) return;
+
+    // wysiwyg 模式：把全部替换交给编辑器侧一次事务完成（保留一次撤销），
+    // 不再手动 onContentChange，否则会与编辑器 onUpdate 的序列化结果打架。
+    if (isWysiwyg && onReplaceAll) {
+      onReplaceAll(replacement);
+      setActiveIndex(-1);
+      return;
+    }
 
     const firstMatch = matches[0];
     const lastMatch = matches[matches.length - 1];
@@ -298,8 +368,10 @@ export function FindReplaceBar({
     caseSensitive,
     content,
     contentRef,
+    isWysiwyg,
     matches,
     onContentChange,
+    onReplaceAll,
     query,
     regex,
     regexError,

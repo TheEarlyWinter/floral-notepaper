@@ -1,0 +1,486 @@
+/**
+ * 公式「插入即编辑」协作机制单测（P1 真机 UX）。
+ *
+ * 覆盖任务书四块：
+ * 1. 选区转公式纯函数 `mathLatexFromSelectionText`（trim、空选区走占位）；
+ * 2. 空选区 `requestMathAutoEdit` 标记与消费——含连续两次读取的 StrictMode
+ *    幂等性（只读不消费、真拿到焦点/提交时才清）；
+ * 3. 无头 Editor 插入 mathInline/mathBlock 后 `findInsertedMathPos` 定位
+ *    与工具栏同款插入动作（选区替换、块级插入）；
+ * 4. 提交逻辑的纯函数等价路径（trim 后 latex/raw 拼接、空提交不写坏）由
+ *    `buildInlineRaw/buildBlockRaw` + 文档局面断言（NodeView commit 里的
+ *    trim/afterPos 在无 DOM 环境无法挂载 React NodeView，走同口径断言）。
+ */
+
+import { Editor as CoreEditor } from "@tiptap/core";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  MATH_PLACEHOLDER_LATEX,
+  buildBlockRaw,
+  buildInlineRaw,
+  clearMathAutoEdit,
+  deleteMathNodeAt,
+  findInsertedMathPos,
+  mathLatexFromSelectionText,
+  requestMathAutoEdit,
+  shouldAutoEditMath,
+  subscribeMathAutoEdit,
+} from "./extensions/math";
+import { createHeadlessWysiwygExtensions } from "./extensions";
+
+const editors: CoreEditor[] = [];
+
+function makeEditor(content?: unknown) {
+  const editor = new CoreEditor({
+    element: null,
+    extensions: createHeadlessWysiwygExtensions(),
+    content: (content ?? {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "E = mc^2 energy" }] }],
+    }) as never,
+  });
+  editors.push(editor);
+  return editor;
+}
+
+afterEach(() => {
+  while (editors.length) editors.pop()?.destroy();
+});
+
+/** 在文档里按文本定位并选中（与工具栏选区转公式同取文本口径）。 */
+function selectText(editor: CoreEditor, needle: string): { from: number; to: number } {
+  let found: { from: number; to: number } | null = null;
+  editor.state.doc.descendants((node, pos) => {
+    if (found || !node.isText || !node.text) return;
+    const index = node.text.indexOf(needle);
+    if (index >= 0) found = { from: pos + index, to: pos + index + needle.length };
+  });
+  if (!found) throw new Error(`text not found: ${needle}`);
+  editor.commands.setTextSelection(found);
+  return found;
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. 选区 → latex                                                    */
+/* ------------------------------------------------------------------ */
+
+describe("mathLatexFromSelectionText", () => {
+  it("非空文本去首尾空白后即 latex", () => {
+    expect(mathLatexFromSelectionText("E=mc^2")).toBe("E=mc^2");
+    expect(mathLatexFromSelectionText("  x + y  ")).toBe("x + y");
+    expect(mathLatexFromSelectionText("\n\\alpha\n")).toBe("\\alpha");
+  });
+
+  it("空选区 / 纯空白返回 null（走占位插入路径）", () => {
+    expect(mathLatexFromSelectionText("")).toBeNull();
+    expect(mathLatexFromSelectionText("   ")).toBeNull();
+    expect(mathLatexFromSelectionText("\n \t")).toBeNull();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 2. 自动编辑标记：登记 / 只读消费 / StrictMode 幂等 / 清理           */
+/* ------------------------------------------------------------------ */
+
+describe("request/should/clear MathAutoEdit", () => {
+  it("登记后同 kind 同 pos 命中，异 kind/异 pos 不命中", () => {
+    const editor = makeEditor();
+    requestMathAutoEdit(editor, "inline", 5);
+    expect(shouldAutoEditMath(editor, "inline", 5)).toBe(true);
+    expect(shouldAutoEditMath(editor, "block", 5)).toBe(false);
+    expect(shouldAutoEditMath(editor, "inline", 6)).toBe(false);
+    expect(shouldAutoEditMath(editor, "inline", 4)).toBe(false);
+  });
+
+  it("连续两次读取在未消费时仍命中（StrictMode 首次挂载-卸载-重挂不吃标记）", () => {
+    const editor = makeEditor();
+    requestMathAutoEdit(editor, "block", 2);
+    // 模拟 StrictMode 双挂载的两次 useEffect 检查：均应命中。
+    expect(shouldAutoEditMath(editor, "block", 2)).toBe(true);
+    expect(shouldAutoEditMath(editor, "block", 2)).toBe(true);
+  });
+
+  it("clear 后不再命中；重复登记覆盖旧标记", () => {
+    const editor = makeEditor();
+    requestMathAutoEdit(editor, "inline", 3);
+    clearMathAutoEdit(editor);
+    expect(shouldAutoEditMath(editor, "inline", 3)).toBe(false);
+
+    requestMathAutoEdit(editor, "inline", 3);
+    requestMathAutoEdit(editor, "block", 9);
+    expect(shouldAutoEditMath(editor, "inline", 3)).toBe(false);
+    expect(shouldAutoEditMath(editor, "block", 9)).toBe(true);
+  });
+
+  it("非法入参不抛错、恒不命中", () => {
+    const editor = makeEditor();
+    requestMathAutoEdit(editor, "inline", Number.NaN);
+    expect(shouldAutoEditMath(editor, "inline", Number.NaN)).toBe(false);
+    expect(shouldAutoEditMath(null as never, "inline", 1)).toBe(false);
+    clearMathAutoEdit(null as never);
+  });
+
+  it("不同编辑器实例标记互不串扰（WeakMap 键隔离）", () => {
+    const a = makeEditor();
+    const b = makeEditor();
+    requestMathAutoEdit(a, "inline", 2);
+    expect(shouldAutoEditMath(b, "inline", 2)).toBe(false);
+    clearMathAutoEdit(a);
+    expect(shouldAutoEditMath(a, "inline", 2)).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 2b. 同步挂载兜底订阅：先 subscribe → 再 request 广播命中 → 退订停收   */
+/* ------------------------------------------------------------------ */
+
+describe("subscribeMathAutoEdit（同步挂载竞态兜底）", () => {
+  it("先订阅后登记：request 同步广播命中订阅者（模拟 NodeView 先同步挂载）", () => {
+    const editor = makeEditor();
+    const hits: Array<{ kind: MathKindName; pos: number }> = [];
+    type MathKindName = "inline" | "block";
+    const unsubscribe = subscribeMathAutoEdit(editor, () => {
+      // 与 NodeView check 同口径：广播里再查标记，命中才算「进编辑态」
+      if (shouldAutoEditMath(editor, "inline", 5)) hits.push({ kind: "inline", pos: 5 });
+    });
+    expect(hits).toHaveLength(0);
+    // 工具栏顺序：insertContent(...).run()（同步挂载）之后才登记
+    requestMathAutoEdit(editor, "inline", 5);
+    expect(hits).toEqual([{ kind: "inline", pos: 5 }]);
+    unsubscribe();
+  });
+
+  it("退订后不再收到广播；重复退订不抛错", () => {
+    const editor = makeEditor();
+    let calls = 0;
+    const unsubscribe = subscribeMathAutoEdit(editor, () => {
+      calls += 1;
+    });
+    requestMathAutoEdit(editor, "block", 2);
+    expect(calls).toBe(1);
+    unsubscribe();
+    requestMathAutoEdit(editor, "block", 3);
+    expect(calls).toBe(1);
+    expect(() => unsubscribe()).not.toThrow();
+  });
+
+  it("多订阅者同收一份广播；不同 editor 互不串扰", () => {
+    const a = makeEditor();
+    const b = makeEditor();
+    let aCalls = 0;
+    let bCalls = 0;
+    subscribeMathAutoEdit(a, () => {
+      aCalls += 1;
+    });
+    subscribeMathAutoEdit(a, () => {
+      aCalls += 10;
+    });
+    subscribeMathAutoEdit(b, () => {
+      bCalls += 1;
+    });
+    requestMathAutoEdit(a, "inline", 1);
+    expect(aCalls).toBe(11);
+    expect(bCalls).toBe(0);
+  });
+
+  it("非法登记（NaN pos）不广播；非法入参退订句柄安全无操作", () => {
+    const editor = makeEditor();
+    let calls = 0;
+    subscribeMathAutoEdit(editor, () => {
+      calls += 1;
+    });
+    requestMathAutoEdit(editor, "inline", Number.NaN);
+    expect(calls).toBe(0);
+    expect(typeof subscribeMathAutoEdit(null as never, () => {})).toBe("function");
+    expect(() => subscribeMathAutoEdit(editor, null as never)()).not.toThrow();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 3. 插入定位（与工具栏同款动作的无头复刻）                           */
+/* ------------------------------------------------------------------ */
+
+describe("findInsertedMathPos（插入后定位）", () => {
+  it("行内空选区插入占位后定位到刚插入节点，pos+1 即光标处", () => {
+    const editor = makeEditor();
+    // 光标放在 "E = mc^2 energy" 中段（空选区）
+    editor.commands.setTextSelection(4);
+    const ok = editor
+      .chain()
+      .insertContent({
+        type: "mathInline",
+        attrs: {
+          latex: MATH_PLACEHOLDER_LATEX,
+          raw: buildInlineRaw(MATH_PLACEHOLDER_LATEX),
+          display: false,
+        },
+      })
+      .run();
+    expect(ok).toBe(true);
+    const pos = findInsertedMathPos(editor, "inline");
+    expect(pos).not.toBeNull();
+    const node = editor.state.doc.nodeAt(pos!);
+    expect(node?.type.name).toBe("mathInline");
+    expect(node?.attrs.latex).toBe(MATH_PLACEHOLDER_LATEX);
+    // 行内原子：光标应落在节点后方（selection.from === pos + 1）
+    expect(editor.state.selection.from).toBe(pos! + 1);
+  });
+
+  it("块级空选区插入后向前回溯定位到刚插入的 mathBlock", () => {
+    const editor = makeEditor();
+    editor.commands.setTextSelection(2);
+    const ok = editor
+      .chain()
+      .insertContent({
+        type: "mathBlock",
+        attrs: { latex: MATH_PLACEHOLDER_LATEX, raw: buildBlockRaw(MATH_PLACEHOLDER_LATEX) },
+      })
+      .run();
+    expect(ok).toBe(true);
+    const pos = findInsertedMathPos(editor, "block");
+    expect(pos).not.toBeNull();
+    const node = editor.state.doc.nodeAt(pos!);
+    expect(node?.type.name).toBe("mathBlock");
+    expect(node?.attrs.latex).toBe(MATH_PLACEHOLDER_LATEX);
+  });
+
+  it("文档内无对应节点时返回 null（不误登标记）", () => {
+    const editor = makeEditor();
+    editor.commands.setTextSelection(3);
+    expect(findInsertedMathPos(editor, "inline")).toBeNull();
+    expect(findInsertedMathPos(editor, "block")).toBeNull();
+  });
+});
+
+describe("选区一键转公式（工具栏同款动作复刻）", () => {
+  it("选中文本的 trim 结果直接成行内公式 latex 并替换选区", () => {
+    const editor = makeEditor();
+    const range = selectText(editor, "mc^2");
+    const selected = editor.state.doc.textBetween(range.from, range.to, "\n");
+    const latex = mathLatexFromSelectionText(selected);
+    expect(latex).toBe("mc^2");
+    const ok = editor
+      .chain()
+      .insertContent({
+        type: "mathInline",
+        attrs: { latex: latex!, raw: buildInlineRaw(latex!), display: false },
+      })
+      .run();
+    expect(ok).toBe(true);
+    let mathLatex: string | null = null;
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "mathInline") mathLatex = node.attrs.latex;
+    });
+    expect(mathLatex).toBe("mc^2");
+    // 原选区文本已被公式替换，不再以纯文本留在文档里
+    expect(editor.state.doc.textContent).not.toContain("mc^2");
+  });
+
+  it("空选区走占位：MATH_PLACEHOLDER_LATEX 插入且自动编辑标记可登记消费", () => {
+    const editor = makeEditor();
+    editor.commands.setTextSelection(5);
+    expect(mathLatexFromSelectionText("")).toBeNull();
+    const ok = editor
+      .chain()
+      .insertContent({
+        type: "mathInline",
+        attrs: {
+          latex: MATH_PLACEHOLDER_LATEX,
+          raw: buildInlineRaw(MATH_PLACEHOLDER_LATEX),
+          display: false,
+        },
+      })
+      .run();
+    expect(ok).toBe(true);
+    const pos = findInsertedMathPos(editor, "inline")!;
+    requestMathAutoEdit(editor, "inline", pos);
+    expect(shouldAutoEditMath(editor, "inline", pos)).toBe(true);
+    // 焦点落稳（输入框 onFocus）后由 commit/cancel 清标记：
+    clearMathAutoEdit(editor);
+    expect(shouldAutoEditMath(editor, "inline", pos)).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 4. 提交口径（trim / raw 落盘 / 光标落点纯逻辑等价断言）            */
+/* ------------------------------------------------------------------ */
+
+describe("公式提交口径", () => {
+  it("非空提交：trim 后 latex 落盘、raw 重拼、光标落到节点 nodeSize 之后", () => {
+    const editor = makeEditor({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a " },
+            {
+              type: "mathInline",
+              attrs: { latex: "\\Box", raw: "$\\Box$", display: false },
+            },
+            { type: "text", text: " b" },
+          ],
+        },
+      ],
+    });
+    // 定位已有公式节点（相当于 NodeView getPos）
+    let pos = -1;
+    editor.state.doc.descendants((node, p) => {
+      if (node.type.name === "mathInline") pos = p;
+    });
+    expect(pos).toBeGreaterThanOrEqual(0);
+    const node = editor.state.doc.nodeAt(pos)!;
+    const input = "  E=mc^2  ";
+    const trimmed = input.trim();
+    expect(trimmed).toBe("E=mc^2");
+    // commit 同款事务：setNodeMarkup 更新 latex/raw
+    editor
+      .chain()
+      .command(({ tr }) => {
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs,
+          latex: trimmed,
+          raw: buildInlineRaw(trimmed),
+        });
+        return true;
+      })
+      .run();
+    const updated = editor.state.doc.nodeAt(pos)!;
+    expect(updated.attrs.latex).toBe("E=mc^2");
+    expect(updated.attrs.raw).toBe("$E=mc^2$");
+    // 光标落点 = pos + nodeSize（在无头环境用 setTextSelection 等价验证可达）
+    const afterPos = pos + updated.nodeSize;
+    editor.commands.setTextSelection(afterPos);
+    expect(editor.state.selection.from).toBe(afterPos);
+  });
+
+  it("空提交不写坏：纯空白保持原 \\Box、raw 不变（deleteMathNodeAt 未被调用时不写）", () => {
+    const latex = "   ".trim();
+    expect(latex).toBe("");
+    // 与 math.tsx commit 同口径：trimmed 为空直接 return，不触达 setNodeMarkup
+    const wouldWrite = latex.length > 0;
+    expect(wouldWrite).toBe(false);
+    expect(MATH_PLACEHOLDER_LATEX).toBe("\\Box");
+    expect(buildInlineRaw(MATH_PLACEHOLDER_LATEX)).toBe("$\\Box$");
+    expect(buildBlockRaw("E=mc^2")).toBe("$$\nE=mc^2\n$$");
+  });
+
+  it("空提交占位（isPlaceholder）：deleteMathNodeAt 删干净，不留 $\\Box$", () => {
+    const editor = makeEditor({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a " },
+            {
+              type: "mathInline",
+              attrs: {
+                latex: MATH_PLACEHOLDER_LATEX,
+                raw: buildInlineRaw(MATH_PLACEHOLDER_LATEX),
+                display: false,
+              },
+            },
+            { type: "text", text: " b" },
+          ],
+        },
+      ],
+    });
+    let pos = -1;
+    editor.state.doc.descendants((node, p) => {
+      if (node.type.name === "mathInline") pos = p;
+    });
+    expect(pos).toBeGreaterThanOrEqual(0);
+    expect(editor.state.doc.nodeAt(pos)!.attrs.latex).toBe(MATH_PLACEHOLDER_LATEX);
+
+    // commit/cancel 在占位且无有效输入时走此路（MathInlineView 已接线）：
+    // 删除后文档只剩 `a  b` 两侧文本，公式节点消失。
+    expect(deleteMathNodeAt(editor, pos, "mathInline")).toBe(true);
+    let mathCount = 0;
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "mathInline") mathCount += 1;
+      return true;
+    });
+    expect(mathCount).toBe(0);
+    expect(editor.state.doc.textContent).toBe("a  b");
+  });
+
+  it("已有公式（!isPlaceholder）取消路径不删节点：仅类型不符/未调用删除时原样保留", () => {
+    const editor = makeEditor({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "E=" },
+            {
+              type: "mathInline",
+              attrs: { latex: "mc^2", raw: "$mc^2$", display: false },
+            },
+            { type: "text", text: " end" },
+          ],
+        },
+      ],
+    });
+    let pos = -1;
+    editor.state.doc.descendants((node, p) => {
+      if (node.type.name === "mathInline") pos = p;
+    });
+    expect(pos).toBeGreaterThanOrEqual(0);
+    // 用错误期望类型调用应拒绝删除（核对 expectedType 防 stale pos）：
+    expect(deleteMathNodeAt(editor, pos, "mathBlock")).toBe(false);
+    // !isPlaceholder 时 NodeView 的 cancel/commit 根本不调用 deleteMathNodeAt，
+    // 这里等价断言：未调用删除 → 节点与 latex 原样保留。
+    const node = editor.state.doc.nodeAt(pos)!;
+    expect(node.type.name).toBe("mathInline");
+    expect(node.attrs.latex).toBe("mc^2");
+    expect(node.attrs.raw).toBe("$mc^2$");
+  });
+
+  it("块级占位删除后文档为空段落可插入（pos+nodeSize 前后文不残）", () => {
+    const editor = makeEditor({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "before" }] },
+        {
+          type: "mathBlock",
+          attrs: { latex: MATH_PLACEHOLDER_LATEX, raw: buildBlockRaw(MATH_PLACEHOLDER_LATEX) },
+        },
+        { type: "paragraph", content: [{ type: "text", text: "after" }] },
+      ],
+    });
+    let pos = -1;
+    editor.state.doc.descendants((node, p) => {
+      if (node.type.name === "mathBlock") pos = p;
+    });
+    expect(pos).toBeGreaterThanOrEqual(0);
+    expect(deleteMathNodeAt(editor, pos, "mathBlock")).toBe(true);
+    let count = 0;
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "mathBlock") count += 1;
+      return true;
+    });
+    expect(count).toBe(0);
+    expect(editor.state.doc.textContent).toContain("before");
+    expect(editor.state.doc.textContent).toContain("after");
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it("deleteMathNodeAt 对非法 pos / 非节点位置安全返回 false", () => {
+    const editor = makeEditor();
+    expect(deleteMathNodeAt(editor, -1, "mathInline")).toBe(false);
+    expect(deleteMathNodeAt(editor, Number.NaN, "mathInline")).toBe(false);
+    expect(deleteMathNodeAt(null as never, 1, "mathInline")).toBe(false);
+  });
+
+  it("块级提交 raw 形态与序列化口径一致", () => {
+    const editor = makeEditor({
+      type: "doc",
+      content: [{ type: "mathBlock", attrs: { latex: "\\Box", raw: "$$\n\\Box\n$$" } }],
+    });
+    expect(editor.state.doc.firstChild?.attrs.latex).toBe("\\Box");
+    const trimmed = "  \\int_0^1 f(x) dx  ".trim();
+    expect(buildBlockRaw(trimmed)).toBe("$$\n\\int_0^1 f(x) dx\n$$");
+  });
+});

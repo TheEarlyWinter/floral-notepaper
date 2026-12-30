@@ -21,6 +21,8 @@ import { toggleTileWindow } from "../windows/api";
 import { syncPinnedTileIds } from "../windows/tileWindowEvents";
 import { runEditorCommand } from "./editorFormatting";
 import { wrapHtml } from "./htmlExport";
+import type { ViewMode } from "../settings/types";
+import type { WysiwygEditorHandleWithImage } from "../wysiwyg/WysiwygEditor";
 
 interface UseEditorActionsOptions {
   t: TFunction;
@@ -36,6 +38,10 @@ interface UseEditorActionsOptions {
   imageBaseDir: string | null;
   externalImageBaseDir: string | null;
   activeCategory: string;
+  /** 可选：当前有效视图模式；wysiwyg 时撤销/重做/插双链走编辑器句柄。 */
+  effectiveViewMode?: ViewMode;
+  /** 可选：WYSIWYG 编辑器句柄 ref。 */
+  wysiwygEditorRef?: RefObject<WysiwygEditorHandleWithImage | null>;
   pinnedTileIds: Set<string>;
   contentRef: RefObject<HTMLTextAreaElement | null>;
   titleValueRef: MutableRefObject<string>;
@@ -72,6 +78,8 @@ export function useEditorActions({
   imageBaseDir,
   externalImageBaseDir,
   activeCategory,
+  effectiveViewMode,
+  wysiwygEditorRef,
   pinnedTileIds,
   contentRef,
   titleValueRef,
@@ -223,6 +231,11 @@ export function useEditorActions({
 
   const handleUndo = () => {
     if (!selectedId) return;
+    if (effectiveViewMode === "wysiwyg" && wysiwygEditorRef?.current) {
+      // 编辑器 onUpdate 会在真实改变文档时回调 setContent + markDirty，这里不重复标脏
+      wysiwygEditorRef.current.undo();
+      return;
+    }
     const textarea = contentRef.current;
     if (runEditorCommand(textarea, "undo")) {
       setContent(textarea?.value ?? content);
@@ -232,6 +245,10 @@ export function useEditorActions({
 
   const handleRedo = () => {
     if (!selectedId) return;
+    if (effectiveViewMode === "wysiwyg" && wysiwygEditorRef?.current) {
+      wysiwygEditorRef.current.redo();
+      return;
+    }
     const textarea = contentRef.current;
     if (runEditorCommand(textarea, "redo")) {
       setContent(textarea?.value ?? content);
@@ -264,6 +281,14 @@ export function useEditorActions({
   const handleInsertWikiLink = useCallback(
     (note: Pick<NoteMetadata, "id" | "title">) => {
       if (!selectedId) return;
+      if (effectiveViewMode === "wysiwyg" && wysiwygEditorRef?.current) {
+        // 稳定 ID 链接语义：[[note:笔记ID|标题]]，与 textarea 分支 formatWikiLinkCompletion 一致
+        // （空标题回退「无标题笔记」，与 formatWikiLinkCompletion 同口径）
+        const label = note.title.trim() || t("common.untitledNote", { defaultValue: "无标题笔记" });
+        wysiwygEditorRef.current.insertWikiLink(`note:${note.id}`, label);
+        showToast(t("relatedNotes.inserted", { defaultValue: "已插入关联链接" }), "info");
+        return;
+      }
       const linkText = formatWikiLinkCompletion(note, t);
       const textarea = contentRef.current;
 
@@ -299,7 +324,16 @@ export function useEditorActions({
 
       showToast(t("relatedNotes.inserted", { defaultValue: "已插入关联链接" }), "info");
     },
-    [contentRef, contentValueRef, markDirty, selectedId, setContent, t],
+    [
+      contentRef,
+      contentValueRef,
+      effectiveViewMode,
+      markDirty,
+      selectedId,
+      setContent,
+      t,
+      wysiwygEditorRef,
+    ],
   );
 
   const handlePinEntry = async () => {

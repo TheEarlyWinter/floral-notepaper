@@ -13,6 +13,51 @@ import type { UpdateInstallPrepareRequest } from "../update/types";
 import { hideCurrentWindow } from "../windows/controls";
 import type { SaveState } from "./types";
 
+/**
+ * 保存完成（或失败）时决定应该落到的保存状态。
+ * - 保存期间用户已切走（stillCurrent=false）→ 不碰当前状态，返回 null；
+ * - 保存期间又有新编辑（revision 变了）→ 即使本次写盘成功也保持 dirty，等待下一轮补存；
+ * - 否则落到本次结果（saved / error）。
+ */
+export function resolveSaveSettleState(
+  state: SaveState,
+  editRevisionAtStart: number,
+  editRevisionNow: number,
+  stillCurrent: boolean,
+): SaveState | null {
+  if (!stillCurrent) return null;
+  if (state !== "saving" && editRevisionNow !== editRevisionAtStart) return "dirty";
+  return state;
+}
+
+/**
+ * 普通 notes-changed 回环带正文刷新前的护栏：本地有未保存修改（dirty）、
+ * 保存中（saving）或上次保存失败（error）时都不能用磁盘上的旧正文覆盖编辑区。
+ */
+export function isSaveBusyForRefresh(saveState: SaveState): boolean {
+  return saveState === "dirty" || saveState === "saving" || saveState === "error";
+}
+
+/**
+ * 保存屏障的跨 Hook 登记点：useNoteSaveQueue 与 useMainWindowSync 同属主窗口，
+ * 且前者先调用；这里登记当前实例的 saveCurrentNote，供拿不到该回调的下游 Hook
+ * （如系统打开外部文件 / 原生拖入文本前的冲刷）复用同一套串行保存队列。
+ */
+let activeSaveCurrentNote: ((force?: boolean) => Promise<boolean>) | null = null;
+
+/**
+ * 冲刷当前笔记：等待在途保存并把未落盘的修改写盘。
+ * 没有登记实例（未挂载主窗口保存队列）时视为干净，返回 true。
+ */
+export async function flushActiveNoteSave(force = false): Promise<boolean> {
+  if (!activeSaveCurrentNote) return true;
+  try {
+    return await activeSaveCurrentNote(force);
+  } catch {
+    return false;
+  }
+}
+
 interface UseNoteSaveQueueOptions {
   selectedId: string | null;
   content: string;
@@ -92,14 +137,15 @@ export function useNoteSaveQueue({
       const editRevisionSnapshot = editRevisionRef.current;
       const stillCurrent = () => selectedIdRef.current === id;
       const settleSaveState = (state: SaveState) => {
-        if (!stillCurrent()) return;
-        if (state !== "saving" && editRevisionRef.current !== editRevisionSnapshot) {
-          saveStateRef.current = "dirty";
-          setSaveState("dirty");
-          return;
-        }
-        saveStateRef.current = state;
-        setSaveState(state);
+        const next = resolveSaveSettleState(
+          state,
+          editRevisionSnapshot,
+          editRevisionRef.current,
+          stillCurrent(),
+        );
+        if (next === null) return;
+        saveStateRef.current = next;
+        setSaveState(next);
       };
 
       const externalFile = externalFilesRef.current.find((file) => file.id === id) ?? null;
@@ -109,9 +155,14 @@ export function useNoteSaveQueue({
         if (externalFile) {
           await saveExternalFile(externalFile.filePath, contentSnapshot);
           lastExternalSaveRef.current = Date.now();
-          const mtime = await getFileModifiedTime(externalFile.filePath);
-          if (stillCurrent()) {
-            externalFileMtimeRef.current = mtime;
+          try {
+            const mtime = await getFileModifiedTime(externalFile.filePath);
+            if (stillCurrent()) {
+              externalFileMtimeRef.current = mtime;
+            }
+          } catch {
+            // mtime 读取失败不应把已经成功写盘的内容误标为保存失败；
+            // 下一轮外部文件轮询读到相同内容时会补记 mtime
           }
           settleSaveState("saved");
         } else {
@@ -181,6 +232,16 @@ export function useNoteSaveQueue({
     },
     [performSave, saveStateRef, selectedIdRef],
   );
+
+  // 把最新的 saveCurrentNote 登记为跨 Hook 保存屏障（只依赖稳定回调，卸载时清理）
+  useEffect(() => {
+    activeSaveCurrentNote = saveCurrentNote;
+    return () => {
+      if (activeSaveCurrentNote === saveCurrentNote) {
+        activeSaveCurrentNote = null;
+      }
+    };
+  }, [saveCurrentNote]);
 
   useEffect(() => {
     function handleBlur() {

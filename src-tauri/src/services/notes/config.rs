@@ -251,6 +251,7 @@ impl NoteStore {
         }
 
         let mut config: AppConfig = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        config.default_view_mode = normalize_view_mode(&config.default_view_mode);
         // config 中记录的 dataDir 是上次运行时数据所在位置；若本次 resolve 出的
         // self.data_dir 与之不同（如 FLORAL_NOTEPAPER_DATA_DIR 被改），尝试搬运旧数据
         self.migrate_data_dir_if_relocated(&mut config)?;
@@ -275,6 +276,7 @@ impl NoteStore {
         let _lock = lock_config()?;
         self.ensure_config_dir()?;
         config.data_dir = Some(self.data_dir.to_string_lossy().to_string());
+        config.default_view_mode = normalize_view_mode(&config.default_view_mode);
         config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
         config.image_compress_quality =
             normalize_image_compress_quality(config.image_compress_quality);
@@ -296,7 +298,7 @@ impl NoteStore {
             close_tab_shortcut: default_close_tab_shortcut(),
             command_palette_shortcut: default_command_palette_shortcut(),
             autostart: false,
-            default_view_mode: "split".into(),
+            default_view_mode: default_view_mode(),
             note_auto_save: true,
             note_surface_auto_save: true,
             tile_color: default_tile_color(),
@@ -612,6 +614,18 @@ pub(super) fn default_note_auto_save() -> bool {
 
 pub(super) fn default_note_surface_auto_save() -> bool {
     true
+}
+
+pub fn default_view_mode() -> String {
+    "wysiwyg".into()
+}
+
+/// 只归一化非法/空值到默认视图模式；`edit` / `split` / `preview` 等合法旧值原样保留。
+pub fn normalize_view_mode(value: &str) -> String {
+    match value {
+        "wysiwyg" | "edit" | "split" | "preview" => value.to_string(),
+        _ => default_view_mode(),
+    }
 }
 
 pub(super) fn default_tile_color() -> String {

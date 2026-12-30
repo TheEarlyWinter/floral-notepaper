@@ -15,11 +15,39 @@ import { canRenderRawHtml } from "../markdown/renderPolicy";
 import type { AppConfig } from "../settings/types";
 import type { SaveState } from "./types";
 import { useLoadEpoch } from "./useLoadEpoch";
+import { isSaveBusyForRefresh } from "./useNoteSaveQueue";
 
 interface UseNoteStateOptions {
   settingsConfig: AppConfig | null;
   setCategories: (categories: string[]) => void;
   navPush: (noteId: string, title: string) => void;
+}
+
+export type NoteLoadApplyDecision = "apply" | "stale" | "edited";
+
+/**
+ * 切笔记 / 切外部文件异步读盘返回后，是否可以把读到的内容应用到编辑器：
+ * - 读盘期间发生了新一轮加载（epoch 已过期）→ "stale"：放弃本次结果；
+ * - 用户仍停留在原笔记（originNoteId）且读盘期间又产生了新输入（editRevision 变化）
+ *   → "edited"：绝不覆盖丢字，放弃此次切换、保留用户新输入与 dirty 状态；
+ * - 否则 → "apply"。
+ */
+export function resolveNoteLoadApplyDecision(options: {
+  originNoteId: string | null;
+  selectedId: string | null;
+  epochCurrent: boolean;
+  editRevisionAtLoadStart: number;
+  editRevisionNow: number;
+}): NoteLoadApplyDecision {
+  if (!options.epochCurrent) return "stale";
+  if (
+    options.originNoteId !== null &&
+    options.selectedId === options.originNoteId &&
+    options.editRevisionNow !== options.editRevisionAtLoadStart
+  ) {
+    return "edited";
+  }
+  return "apply";
 }
 
 export function useNoteState({ settingsConfig, setCategories, navPush }: UseNoteStateOptions) {
@@ -129,9 +157,25 @@ export function useNoteState({ settingsConfig, setCategories, navPush }: UseNote
   const loadNote = useCallback(
     async (id: string): Promise<boolean> => {
       const epoch = loadEpoch.bump();
+      // 读盘前记录原笔记与编辑代次：读盘期间用户可能仍在旧笔记继续输入。
+      const originNoteId = selectedIdRef.current;
+      const editRevisionAtLoadStart = editRevisionRef.current;
       const note = await getNote(id);
+      const decision = resolveNoteLoadApplyDecision({
+        originNoteId,
+        selectedId: selectedIdRef.current,
+        epochCurrent: loadEpoch.isCurrent(epoch),
+        editRevisionAtLoadStart,
+        editRevisionNow: editRevisionRef.current,
+      });
       // 加载期间用户又切换/加载了别的笔记，丢弃本次结果
-      if (!loadEpoch.isCurrent(epoch)) return false;
+      if (decision === "stale") return false;
+      if (decision === "edited") {
+        // 读盘期间用户仍在原笔记里输入了新内容：绝不覆盖丢字，放弃本次切换，
+        // 保留用户新输入与 dirty 状态，由自动保存把新输入落盘。
+        showToast("加载笔记期间当前笔记有新编辑，已保留当前输入", "warning");
+        return false;
+      }
       applyNote(note);
       replaceNoteMetadata(note);
       return true;
@@ -167,6 +211,7 @@ export function useNoteState({ settingsConfig, setCategories, navPush }: UseNote
   const loadExternalFile = useCallback(
     async (filePath: string) => {
       const epoch = loadEpoch.bump();
+      const revisionAtLoadStart = editRevisionRef.current;
       try {
         const [fileContent, mtime, externalImageDir] = await Promise.all([
           readExternalFile(filePath),
@@ -184,6 +229,15 @@ export function useNoteState({ settingsConfig, setCategories, navPush }: UseNote
         });
 
         if (!loadEpoch.isCurrent(epoch)) return;
+        // 等待读取期间用户可能又在当前笔记里输入（编辑器此时仍可编辑），
+        // 或保存尚未完成：这时不能用外部文件内容覆盖未落盘的修改
+        if (
+          editRevisionRef.current !== revisionAtLoadStart ||
+          isSaveBusyForRefresh(saveStateRef.current)
+        ) {
+          showToast("读取外部文件期间当前笔记有新编辑，已保留当前内容", "warning");
+          return;
+        }
         editRevisionRef.current += 1;
         selectedIdRef.current = filePath;
         titleValueRef.current = displayTitle;

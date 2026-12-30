@@ -85,7 +85,11 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
   );
   const viewModes = useMemo<Array<{ value: ViewMode; label: string }>>(
     () => [
-      { value: "edit", label: t("settings.defaultView.edit", { defaultValue: "编辑" }) },
+      {
+        value: "wysiwyg",
+        label: t("settings.defaultView.wysiwyg", { defaultValue: "所见即所得" }),
+      },
+      { value: "edit", label: t("settings.defaultView.edit", { defaultValue: "源码" }) },
       { value: "split", label: t("settings.defaultView.split", { defaultValue: "分栏" }) },
       {
         value: "preview",

@@ -36,6 +36,27 @@ import type { NoteTemplate } from "../settings/types";
 import { renderTemplateContent } from "./templates";
 import type { SaveState } from "./types";
 import type { LoadEpoch } from "./useLoadEpoch";
+import { resolveNoteLoadApplyDecision } from "./useNoteState";
+
+export type RestoreApplyDecision = "apply" | "switched" | "edited";
+
+/**
+ * 历史版本恢复（异步写盘 + 读回）返回后是否可以把恢复结果应用到当前编辑器：
+ * - 恢复期间用户切到了别的笔记 / 期间发生了新的加载（epoch 变了）→ "switched"：绝不把用户拉回旧笔记；
+ * - 仍停留在目标笔记，但恢复期间产生了新编辑（revision 变化）→ "edited"：保留用户新输入，不覆盖；
+ * - 否则 → "apply"。
+ */
+export function resolveRestoreApplyDecision(options: {
+  targetNoteId: string;
+  selectedId: string | null;
+  epochCurrent: boolean;
+  editRevisionAtStart: number;
+  editRevisionNow: number;
+}): RestoreApplyDecision {
+  if (options.selectedId !== options.targetNoteId || !options.epochCurrent) return "switched";
+  if (options.editRevisionNow !== options.editRevisionAtStart) return "edited";
+  return "apply";
+}
 
 interface UseNoteOperationsOptions {
   t: TFunction;
@@ -82,6 +103,8 @@ interface UseNoteOperationsOptions {
   saveCurrentNote: (force?: boolean) => Promise<boolean>;
   navPush: (noteId: string, title: string) => void;
   navRemove: (noteId: string) => void;
+  /** 可选：工作区搜索命中时 textarea 未挂载（如 WYSIWYG 模式），把命中偏移交给上层编辑器定位 */
+  onPendingHitOffset?: (noteId: string, offset: number) => void;
 }
 
 export function useNoteOperations({
@@ -129,6 +152,7 @@ export function useNoteOperations({
   saveCurrentNote,
   navPush,
   navRemove,
+  onPendingHitOffset,
 }: UseNoteOperationsOptions) {
   const handleNewNote = async (category?: string) => {
     // 保存失败不离开当前编辑上下文，避免旧内容被新笔记覆盖
@@ -193,14 +217,46 @@ export function useNoteOperations({
   const handleRestoreNoteVersion = useCallback(
     async (versionId: string) => {
       if (!selectedId || isExternal) return;
+      const targetNoteId = selectedIdRef.current ?? selectedId;
+      // 恢复前先把当前修改落盘；保存失败则不恢复
       const saved = await saveCurrentNote();
       if (!saved) return;
-      const note = await restoreNoteVersion(selectedId, versionId);
+      if (selectedIdRef.current !== targetNoteId) return;
+      // 记录恢复发起时的 epoch 与编辑代次，异步返回后复核：
+      // 恢复期间切走（或切走又回来导致 epoch 变化）绝不把用户强行拉回旧笔记，
+      // 恢复期间的新输入也不被恢复结果覆盖
+      const epochAtRestoreStart = loadEpoch.peek();
+      const revisionAtRestoreStart = editRevisionRef.current;
+      const note = await restoreNoteVersion(targetNoteId, versionId);
       replaceNoteMetadata(note);
+      const decision = resolveRestoreApplyDecision({
+        targetNoteId,
+        selectedId: selectedIdRef.current,
+        epochCurrent: loadEpoch.isCurrent(epochAtRestoreStart),
+        editRevisionAtStart: revisionAtRestoreStart,
+        editRevisionNow: editRevisionRef.current,
+      });
+      if (decision === "switched") return;
+      if (decision === "edited" && contentValueRef.current !== note.content) {
+        // 恢复期间用户仍在目标笔记里输入了新内容：保留新输入，不应用旧恢复结果
+        showToast("恢复期间有新的编辑，已保留当前编辑内容", "warning");
+        return;
+      }
+      // decision === "apply"，或正文已被事件回环同步成恢复结果（同文回环只同步元数据）
       applyNote(note);
       showToast("已恢复历史版本");
     },
-    [applyNote, isExternal, replaceNoteMetadata, saveCurrentNote, selectedId],
+    [
+      applyNote,
+      contentValueRef,
+      editRevisionRef,
+      isExternal,
+      loadEpoch,
+      replaceNoteMetadata,
+      saveCurrentNote,
+      selectedId,
+      selectedIdRef,
+    ],
   );
 
   const handleImportNote = async () => {
@@ -257,13 +313,29 @@ export function useNoteOperations({
 
     setIsLoading(true);
     const epoch = loadEpoch.bump();
+    // 读盘前记录原笔记与编辑代次：读盘期间用户可能仍在原笔记继续输入。
+    const originNoteId = selectedIdRef.current;
+    const editRevisionAtLoadStart = editRevisionRef.current;
     try {
       const [fileContent, mtime, externalImageDir] = await Promise.all([
         readExternalFile(file.filePath),
         getFileModifiedTime(file.filePath),
         prepareExternalFileImages(file.filePath).catch(() => null),
       ]);
-      if (!loadEpoch.isCurrent(epoch)) return false;
+      const decision = resolveNoteLoadApplyDecision({
+        originNoteId,
+        selectedId: selectedIdRef.current,
+        epochCurrent: loadEpoch.isCurrent(epoch),
+        editRevisionAtLoadStart,
+        editRevisionNow: editRevisionRef.current,
+      });
+      if (decision === "stale") return false;
+      if (decision === "edited") {
+        // 读盘期间用户仍在原笔记里输入了新内容：绝不覆盖丢字，放弃此次切换，
+        // 保留用户新输入与 dirty 状态。
+        showToast("读取外部文件期间当前笔记有新编辑，已保留当前内容", "warning");
+        return false;
+      }
       editRevisionRef.current += 1;
       selectedIdRef.current = id;
       titleValueRef.current = file.title;
@@ -376,7 +448,11 @@ export function useNoteOperations({
     if (!opened || hitOffset == null || hitOffset < 0) return;
     window.requestAnimationFrame(() => {
       const textarea = contentRef.current;
-      if (!textarea) return;
+      if (!textarea) {
+        // textarea 未挂载（如 WYSIWYG 模式）：把命中偏移交给上层编辑器自行定位/映射
+        onPendingHitOffset?.(noteId, hitOffset);
+        return;
+      }
       // 优先用后端返回的真实命中词长度；搜索框文字已变化时回退到当前查询长度
       const matchedLength =
         hitLength != null && hitLength > 0 ? hitLength : Math.max(1, searchText.length);

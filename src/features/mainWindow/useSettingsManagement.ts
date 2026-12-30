@@ -174,6 +174,7 @@ export function useSettingsManagement({
       }
       settingsSaveTimer.current = setTimeout(async () => {
         const previousDataDir = savedDataDir ?? nextConfig.dataDir;
+        const previousViewMode = settingsConfig?.defaultViewMode ?? nextConfig.defaultViewMode;
         const normalizedConfig = {
           ...nextConfig,
           defaultViewMode: normalizeViewMode(nextConfig.defaultViewMode),
@@ -183,7 +184,11 @@ export function useSettingsManagement({
           const savedConfig = await saveConfig(normalizedConfig);
           setSettingsConfig(savedConfig);
           setSavedDataDir(savedConfig.dataDir);
-          setViewMode(normalizeViewMode(savedConfig.defaultViewMode));
+          // 只有默认视图模式本身发生变化时才切换当前视图；
+          // 否则在源码模式下改字号等其它设置也会被弹回默认视图。
+          if (savedConfig.defaultViewMode !== previousViewMode) {
+            setViewMode(normalizeViewMode(savedConfig.defaultViewMode));
+          }
 
           if (savedConfig.dataDir !== previousDataDir) {
             const loadedNotes = await refreshNotes();
@@ -198,7 +203,14 @@ export function useSettingsManagement({
         }
       }, 300);
     },
-    [savedDataDir, refreshNotes, loadNote, clearCurrentNote, setViewMode],
+    [
+      savedDataDir,
+      settingsConfig?.defaultViewMode,
+      refreshNotes,
+      loadNote,
+      clearCurrentNote,
+      setViewMode,
+    ],
   );
 
   const handleSettingsChange = useCallback(

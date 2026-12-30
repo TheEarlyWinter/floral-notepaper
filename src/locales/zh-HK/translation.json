@@ -165,6 +165,77 @@
       "quickNotepad": "快捷便箋",
       "restore": "還原視窗",
       "settings": "設定"
+    },
+    "wysiwyg": {
+      "block": {
+        "source": "原樣 Markdown 區塊"
+      },
+      "callout": {
+        "caution": "注意",
+        "important": "重要",
+        "note": "備註",
+        "tip": "提示",
+        "warning": "警告"
+      },
+      "hint": {
+        "sourceEdit": "雙擊切到原始碼編輯此區塊"
+      },
+      "image": {
+        "blocked": "已封鎖或無法載入圖片",
+        "externalBlocked": "外部檔案不支援貼上或拖入圖片",
+        "insertFailed": "圖片已儲存但未能插入目前編輯器（可能已切換檢視），請重新插入：{{path}}",
+        "loading": "正在載入本機圖片"
+      },
+      "linkTooltip": "跳轉到關聯筆記：{{label}}",
+      "math": {
+        "placeholder": "輸入 LaTeX"
+      },
+      "placeholder": "開始寫作……",
+      "task": {
+        "markDone": "標記為已完成",
+        "markUndone": "標記為未完成"
+      },
+      "toolbar": {
+        "blockMath": "區塊公式",
+        "bold": "粗體",
+        "callout": "標註",
+        "cancel": "取消",
+        "clearFormat": "清除格式",
+        "code": "行內程式碼",
+        "codeBlock": "程式碼區塊",
+        "confirm": "確定",
+        "editLink": "編輯連結",
+        "h1": "一級標題",
+        "h2": "二級標題",
+        "h3": "三級標題",
+        "h4": "四級標題",
+        "heading": "標題",
+        "hr": "分隔線",
+        "image": "圖片",
+        "inlineMath": "行內公式",
+        "italic": "斜體",
+        "link": "連結",
+        "linkPlaceholder": "輸入連結網址",
+        "ol": "有序清單",
+        "paragraph": "內文",
+        "quote": "引用",
+        "redo": "重做",
+        "removeLink": "移除連結",
+        "strike": "刪除線",
+        "task": "任務清單",
+        "ul": "無序清單",
+        "undo": "復原",
+        "wikiLink": "雙鏈"
+      },
+      "viewMode": {
+        "preview": "預覽",
+        "source": "原始碼",
+        "split": "分欄",
+        "wysiwyg": "所見即所得"
+      },
+      "wiki": {
+        "noResults": "沒有符合的筆記"
+      }
     }
   },
   "noteMenu": {
@@ -218,10 +289,11 @@
     "closeTitle": "關閉設定",
     "closeToTray": "關閉至系統匣",
     "defaultView": {
-      "edit": "編輯",
+      "edit": "原始碼",
       "label": "預設檢視",
       "preview": "預覽",
-      "split": "分欄"
+      "split": "分欄",
+      "wysiwyg": "所見即所得"
     },
     "fontNotice": "介面優先使用本機 HarmonyOS Sans SC 並回退至系統字型；標題內嵌思源宋體（Source Han Serif SC，Copyright 2017-2022 Adobe）。",
     "fontSize": {

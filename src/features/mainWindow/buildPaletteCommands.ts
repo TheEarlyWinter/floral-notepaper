@@ -21,6 +21,8 @@ interface BuildPaletteCommandsOptions {
   onOpenFindReplace?: () => void;
   syncEnabled?: boolean;
   onSyncNow?: () => void | Promise<void>;
+  /** 可选：切换视图模式到所见即所得（与底部 SlidingButtonGroup 同一入口）。 */
+  onSetViewModeWysiwyg?: () => void;
 }
 
 export function buildPaletteCommands({
@@ -42,6 +44,7 @@ export function buildPaletteCommands({
   onOpenFindReplace,
   syncEnabled = false,
   onSyncNow,
+  onSetViewModeWysiwyg,
 }: BuildPaletteCommandsOptions): PaletteCommand[] {
   return [
     {
@@ -164,6 +167,18 @@ export function buildPaletteCommands({
       shortcut: quickCaptureShortcut || undefined,
       onExecute: onOpenQuickCapture,
     },
+    ...(onSetViewModeWysiwyg
+      ? [
+          {
+            id: "view-mode-wysiwyg",
+            label: t("settings.defaultView.wysiwyg", { defaultValue: "所见即所得" }),
+            description: t("main.wysiwyg.viewMode.wysiwyg", { defaultValue: "所见即所得" }),
+            keywords: ["wysiwyg", "rich text", "visual", "所见即所得", "富文本"],
+            disabled: !selectedId,
+            onExecute: onSetViewModeWysiwyg,
+          },
+        ]
+      : []),
     ...(onOpenFindReplace
       ? [
           {

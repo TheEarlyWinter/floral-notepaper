@@ -65,6 +65,45 @@ describe("buildPaletteCommands", () => {
     expect(onExportPdf).toHaveBeenCalledOnce();
   });
 
+  test("exposes wysiwyg view-mode command only when handler is provided", () => {
+    const onSetViewModeWysiwyg = vi.fn();
+    const base = {
+      t: translate,
+      isExternal: false,
+      onNewNote: vi.fn(),
+      onOpenDailyNote: vi.fn(),
+      onOpenWorkspace: vi.fn(),
+      onOpenTodos: vi.fn(),
+      onOpenKnowledgeGraph: vi.fn(),
+      onToggleFocusMode: vi.fn(),
+      onToggleReadingMode: vi.fn(),
+      onOpenReminders: vi.fn(),
+      onExportPdf: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onOpenQuickCapture: vi.fn(),
+    };
+
+    const withoutHandler = buildPaletteCommands({ ...base, selectedId: "note-1" });
+    expect(withoutHandler.find((cmd) => cmd.id === "view-mode-wysiwyg")).toBeUndefined();
+
+    const enabled = buildPaletteCommands({
+      ...base,
+      selectedId: "note-1",
+      onSetViewModeWysiwyg,
+    });
+    const cmd = enabled.find((entry) => entry.id === "view-mode-wysiwyg");
+    expect(cmd?.disabled).toBe(false);
+    void cmd?.onExecute();
+    expect(onSetViewModeWysiwyg).toHaveBeenCalledOnce();
+
+    const disabled = buildPaletteCommands({
+      ...base,
+      selectedId: null,
+      onSetViewModeWysiwyg,
+    });
+    expect(disabled.find((entry) => entry.id === "view-mode-wysiwyg")?.disabled).toBe(true);
+  });
+
   test("disables sync-now when sync is off and executes onSyncNow when enabled", () => {
     const onSyncNow = vi.fn();
     const disabledCommands = buildPaletteCommands({

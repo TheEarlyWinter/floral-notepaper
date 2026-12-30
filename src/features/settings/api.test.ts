@@ -146,11 +146,14 @@ describe("settings api", () => {
     });
   });
 
-  test("normalizes supported view modes and falls back to split", () => {
+  test("normalizes supported view modes and falls back to wysiwyg", () => {
+    expect(normalizeViewMode("wysiwyg")).toBe("wysiwyg");
     expect(normalizeViewMode("edit")).toBe("edit");
     expect(normalizeViewMode("split")).toBe("split");
     expect(normalizeViewMode("preview")).toBe("preview");
-    expect(normalizeViewMode("unknown")).toBe("split");
+    expect(normalizeViewMode("unknown")).toBe("wysiwyg");
+    expect(normalizeViewMode("")).toBe("wysiwyg");
+    expect(normalizeViewMode("WYSIWYG")).toBe("wysiwyg");
   });
 
   test("chooses a data directory through the folder picker", async () => {

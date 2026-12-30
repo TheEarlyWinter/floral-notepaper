@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getErrorMessage, listNoteVersions } from "../features/notes/api";
 import type { NoteVersion } from "../features/notes/types";
 
@@ -6,6 +6,38 @@ interface NoteHistoryPanelProps {
   noteId: string;
   onRestore: (versionId: string) => Promise<void>;
   onClose: () => void;
+}
+
+export interface NoteHistoryRequestGuard {
+  /** 开始一次针对 noteId 的列表请求，返回本次请求代号 */
+  begin: (noteId: string) => number;
+  /** 该请求是否仍是最新且仍对应当前 noteId */
+  isCurrent: (token: number, noteId: string) => boolean;
+  /** 取消当前请求（切笔记 / 重新加载 / 卸载） */
+  cancel: () => void;
+}
+
+/**
+ * 版本列表异步请求的过期守卫：切笔记、重新加载或卸载都会推进代号，
+ * 旧请求（或旧笔记的恢复回调）返回后 isCurrent 为 false，绝不覆盖新列表。
+ */
+export function createNoteHistoryRequestGuard(): NoteHistoryRequestGuard {
+  let latest = 0;
+  let activeNoteId: string | null = null;
+  return {
+    begin(noteId: string) {
+      activeNoteId = noteId;
+      latest += 1;
+      return latest;
+    },
+    isCurrent(token: number, noteId: string) {
+      return token === latest && activeNoteId === noteId;
+    },
+    cancel() {
+      latest += 1;
+      activeNoteId = null;
+    },
+  };
 }
 
 function formatVersionTime(value: string): string {
@@ -22,24 +54,40 @@ export function NoteHistoryPanel({ noteId, onRestore, onClose }: NoteHistoryPane
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const guardRef = useRef<NoteHistoryRequestGuard | null>(null);
+  if (!guardRef.current) guardRef.current = createNoteHistoryRequestGuard();
+  const noteIdRef = useRef(noteId);
+  noteIdRef.current = noteId;
 
   const reload = useCallback(async () => {
+    const guard = guardRef.current;
+    if (!guard) return;
+    const token = guard.begin(noteId);
     setLoading(true);
     setError(null);
     try {
-      setVersions(await listNoteVersions(noteId));
+      const loaded = await listNoteVersions(noteId);
+      // 过期响应（已切到别的笔记 / 已有更新请求 / 已卸载）：绝不覆盖当前列表
+      if (!guard.isCurrent(token, noteId)) return;
+      setVersions(loaded);
     } catch (reason) {
+      if (!guard.isCurrent(token, noteId)) return;
       setError(getErrorMessage(reason));
     } finally {
-      setLoading(false);
+      if (guard.isCurrent(token, noteId)) setLoading(false);
     }
   }, [noteId]);
 
   useEffect(() => {
     void reload();
+    return () => {
+      // 切笔记或卸载：让本笔记的在途请求过期
+      guardRef.current?.cancel();
+    };
   }, [reload]);
 
   const handleRestore = async (version: NoteVersion) => {
+    const targetNoteId = noteId;
     const confirmed = window.confirm(
       `恢复到 ${formatVersionTime(version.createdAt)} 的版本？当前内容会先自动备份。`,
     );
@@ -48,11 +96,14 @@ export function NoteHistoryPanel({ noteId, onRestore, onClose }: NoteHistoryPane
     setRestoringId(version.id);
     try {
       await onRestore(version.id);
+      // 恢复期间已切走：不再为旧笔记 reload，避免用旧列表覆盖新笔记
+      if (noteIdRef.current !== targetNoteId) return;
       await reload();
     } catch (reason) {
+      if (noteIdRef.current !== targetNoteId) return;
       setError(getErrorMessage(reason));
     } finally {
-      setRestoringId(null);
+      setRestoringId((current) => (current === version.id ? null : current));
     }
   };
 

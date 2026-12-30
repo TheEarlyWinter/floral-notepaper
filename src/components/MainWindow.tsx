@@ -61,7 +61,8 @@ import { useEditorActions } from "../features/mainWindow/useEditorActions";
 import { useMainWindowShortcuts } from "../features/mainWindow/useMainWindowShortcuts";
 import { useMainWindowSync } from "../features/mainWindow/useMainWindowSync";
 import { useNoteOperations } from "../features/mainWindow/useNoteOperations";
-import { useNoteSaveQueue } from "../features/mainWindow/useNoteSaveQueue";
+import { isSaveBusyForRefresh, useNoteSaveQueue } from "../features/mainWindow/useNoteSaveQueue";
+import type { WysiwygEditorHandleWithImage } from "../features/wysiwyg/WysiwygEditor";
 import { useNoteState } from "../features/mainWindow/useNoteState";
 import { useSettingsManagement } from "../features/mainWindow/useSettingsManagement";
 import { useSidebarMenus } from "../features/mainWindow/useSidebarMenus";
@@ -87,7 +88,7 @@ export function MainWindow({
   const [tagFilterOpen, setTagFilterOpen] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>(
-    normalizeViewMode(initialConfig?.defaultViewMode ?? "split"),
+    normalizeViewMode(initialConfig?.defaultViewMode ?? "wysiwyg"),
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
@@ -134,6 +135,9 @@ export function MainWindow({
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLTextAreaElement>(null);
   const previewScrollRef = useRef<HTMLDivElement>(null);
+  const wysiwygEditorRef = useRef<WysiwygEditorHandleWithImage | null>(null);
+  const wysiwygScrollRef = useRef<HTMLDivElement | null>(null);
+  const [pendingHitOffset, setPendingHitOffset] = useState<number | null>(null);
   const windowLabelRef = useRef("main");
   const { dir: imageBaseDir, refresh: refreshImageBaseDir } = useImageBaseDir();
 
@@ -239,8 +243,12 @@ export function MainWindow({
   const viewModeOptions = useMemo(
     () => [
       {
+        value: "wysiwyg" as ViewMode,
+        label: t("settings.defaultView.wysiwyg", { defaultValue: "所见即所得" }),
+      },
+      {
         value: "edit" as ViewMode,
-        label: t("settings.defaultView.edit", { defaultValue: "编辑" }),
+        label: t("settings.defaultView.edit", { defaultValue: "源码" }),
       },
       {
         value: "split" as ViewMode,
@@ -523,6 +531,11 @@ export function MainWindow({
     saveCurrentNote,
     navPush: navHistory.push,
     navRemove: navHistory.remove,
+    onPendingHitOffset: (noteId, offset) => {
+      if (selectedIdRef.current === noteId) {
+        setPendingHitOffset(offset);
+      }
+    },
   });
 
   handleSelectExternalFileRef.current = handleSelectExternalFile;
@@ -572,6 +585,34 @@ export function MainWindow({
     navPush: navHistory.push,
     navReplaceCurrent: navHistory.replaceCurrent,
     takeStartupFile,
+    markDirty,
+    saveCurrentNote,
+    onInsertDroppedImage: (markdownImage, targetNoteId, relativePaths) => {
+      if (targetNoteId !== selectedIdRef.current) return false;
+      const editorHandle = wysiwygEditorRef.current;
+      if (!editorHandle) return false;
+      // 优先使用干净的相对路径数组：单次事务逐张生成规范 image 节点
+      // （绝不把 "![](a)\n![](b)" 整串塞进单个 src 造成损坏语法）。
+      if (relativePaths && relativePaths.length > 0) {
+        return editorHandle.insertImages(relativePaths);
+      }
+      // 兼容未传 relativePaths 的旧调用：按行拆解并严格校验图片语法后逐张插入。
+      const specs: Array<{ src: string; alt: string }> = [];
+      for (const rawLine of markdownImage.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const match = line.match(/^!\[([^\]]*)\]\(([^()\r\n]+)\)$/);
+        if (!match) return false;
+        const src = match[2].trim();
+        if (!src) return false;
+        specs.push({ src, alt: match[1] });
+      }
+      if (specs.length === 0) return false;
+      if (specs.length === 1) {
+        return editorHandle.insertImage(specs[0].src, specs[0].alt);
+      }
+      return editorHandle.insertImages(specs.map((spec) => spec.src));
+    },
   });
 
   const visibleSidebarNotes = useMemo(
@@ -615,9 +656,13 @@ export function MainWindow({
   const closeFindReplace = useCallback(() => {
     setFindOpen(false);
     requestAnimationFrame(() => {
-      contentRef.current?.focus();
+      if (viewMode === "wysiwyg" && wysiwygEditorRef.current) {
+        wysiwygEditorRef.current.focus();
+      } else {
+        contentRef.current?.focus();
+      }
     });
-  }, []);
+  }, [viewMode]);
 
   const handleToggleMultiSelectMode = useCallback(() => {
     setMultiSelectMode((prev) => {
@@ -718,8 +763,8 @@ export function MainWindow({
     onCloseTab: () => {
       void (async () => {
         // 关闭标签前先落盘：防抖窗口内的输入不能静默丢弃，保存失败则保留编辑器。
-        // dirty 与 error（上次保存失败）都需要强制重试保存
-        const needsSave = saveStateRef.current === "dirty" || saveStateRef.current === "error";
+        // dirty / saving / error 任一未落盘状态都需要强制重试保存（与保存队列同口径）
+        const needsSave = isSaveBusyForRefresh(saveStateRef.current);
         const saved = needsSave ? await saveCurrentNote(true) : true;
         if (saved) clearCurrentNote();
       })();
@@ -817,6 +862,8 @@ export function MainWindow({
     imageBaseDir,
     externalImageBaseDir,
     activeCategory,
+    effectiveViewMode,
+    wysiwygEditorRef,
     pinnedTileIds,
     contentRef,
     titleValueRef,
@@ -936,6 +983,10 @@ export function MainWindow({
       setRemindersOpen(true);
     },
     onExportPdf: () => handleExportPdf(),
+    onSetViewModeWysiwyg: () => {
+      setReadingMode(false);
+      setViewMode("wysiwyg");
+    },
     onOpenSettings: openSettingsFromPalette,
     onOpenQuickCapture: async () => {
       if (saveStateRef.current === "dirty") {
@@ -1199,6 +1250,13 @@ export function MainWindow({
               saveState={saveState}
               saveStateLabel={saveStateLabel}
               contentRef={contentRef}
+              onFocusBody={() => {
+                if (effectiveViewMode === "wysiwyg" && wysiwygEditorRef.current) {
+                  wysiwygEditorRef.current.focus();
+                } else {
+                  contentRef.current?.focus();
+                }
+              }}
               onTitleChange={(nextTitle) => {
                 setTitle(nextTitle);
                 markDirty();
@@ -1216,6 +1274,35 @@ export function MainWindow({
               splitContainerRef={splitContainerRef}
               contentRef={contentRef}
               previewScrollRef={previewScrollRef}
+              wysiwygEditorRef={wysiwygEditorRef}
+              wysiwygScrollRef={wysiwygScrollRef}
+              pendingHitOffset={pendingHitOffset}
+              onPendingHitOffsetConsumed={() => setPendingHitOffset(null)}
+              imageCompressWebp={settingsConfig?.imageCompressWebp ?? true}
+              imageCompressQuality={settingsConfig?.imageCompressQuality ?? 0.85}
+              getCurrentNoteId={() => selectedIdRef.current}
+              noteTransitionKey={noteTransitionKey}
+              onRequestSourceEdit={(startLine) => {
+                setViewMode("edit");
+                requestAnimationFrame(() => {
+                  const textarea = contentRef.current;
+                  if (!textarea) return;
+                  const lines = textarea.value.split("\n");
+                  const clampedLine = Math.max(0, Math.min(startLine, lines.length - 1));
+                  let offset = 0;
+                  for (let i = 0; i < clampedLine; i += 1) {
+                    offset += lines[i].length + 1;
+                  }
+                  textarea.focus();
+                  textarea.setSelectionRange(offset, offset);
+                  const lineHeight = Number.parseFloat(getComputedStyle(textarea).lineHeight) || 22;
+                  textarea.scrollTop = Math.max(
+                    0,
+                    clampedLine * lineHeight - textarea.clientHeight / 3,
+                  );
+                  textarea.scrollLeft = 0;
+                });
+              }}
               selectedId={selectedId}
               isLoading={isLoading}
               isExternal={isExternal}

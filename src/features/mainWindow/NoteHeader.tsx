@@ -19,6 +19,11 @@ interface NoteHeaderProps {
   saveState: SaveState;
   saveStateLabel: Record<SaveState, string>;
   contentRef: RefObject<HTMLTextAreaElement | null>;
+  /**
+   * 可选：标题按 Enter 时聚焦正文的回调。WYSIWYG 模式下 contentRef 为 null，
+   * 由编辑器聚焦当前编辑面；不传时保持原有 textarea 聚焦行为。
+   */
+  onFocusBody?: () => void;
   onTitleChange: (title: string) => void;
   onTagsChange: (tags: string[]) => void;
 }
@@ -37,6 +42,7 @@ export function NoteHeader({
   saveState,
   saveStateLabel,
   contentRef,
+  onFocusBody,
   onTitleChange,
   onTagsChange,
 }: NoteHeaderProps) {
@@ -52,7 +58,13 @@ export function NoteHeader({
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
-            contentRef.current?.focus();
+            // WYSIWYG 下 contentRef 为 null，优先走 onFocusBody 回编辑器；
+            // textarea 模式仍走原 contentRef 聚焦（零行为变化）。
+            if (onFocusBody) {
+              onFocusBody();
+            } else {
+              contentRef.current?.focus();
+            }
           }
         }}
         placeholder={t("common.untitledNote", { defaultValue: "无标题笔记" })}

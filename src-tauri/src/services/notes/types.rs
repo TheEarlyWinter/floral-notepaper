@@ -23,6 +23,7 @@ pub struct AppConfig {
     #[serde(default = "super::config::default_command_palette_shortcut")]
     pub command_palette_shortcut: String,
     pub autostart: bool,
+    #[serde(default = "super::config::default_view_mode")]
     pub default_view_mode: String,
     #[serde(default = "super::config::default_note_auto_save")]
     pub note_auto_save: bool,

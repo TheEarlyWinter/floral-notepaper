@@ -95,3 +95,42 @@ describe("SettingsPanel image compression controls", () => {
     expect(markup).toContain("disabled");
   });
 });
+
+describe("SettingsPanel default view mode options", () => {
+  test("renders wysiwyg first and labels edit as source in zh-CN", () => {
+    const markup = renderToStaticMarkup(
+      <SettingsPanel
+        config={makeConfig({ defaultViewMode: "wysiwyg" })}
+        onChange={vi.fn()}
+        onMigrateDataDir={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const labels = ["所见即所得", "源码", "分栏", "预览"];
+    const positions = labels.map((label) => markup.indexOf(`>${label}</button>`));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
+
+  test("localizes wysiwyg and source options in en-US", async () => {
+    const en = i18n.cloneInstance({ lng: "en-US" });
+    await en.changeLanguage("en-US");
+
+    const markup = renderToStaticMarkup(
+      <I18nextProvider i18n={en}>
+        <SettingsPanel
+          config={makeConfig({ defaultViewMode: "wysiwyg" })}
+          onChange={vi.fn()}
+          onMigrateDataDir={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    const labels = ["WYSIWYG", "Source", "Split", "Preview"];
+    const positions = labels.map((label) => markup.indexOf(`>${label}</button>`));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
+});

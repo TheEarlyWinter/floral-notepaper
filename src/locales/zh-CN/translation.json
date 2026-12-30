@@ -165,6 +165,77 @@
       "quickNotepad": "快捷便签",
       "restore": "还原",
       "settings": "设置"
+    },
+    "wysiwyg": {
+      "block": {
+        "source": "原样 Markdown 块"
+      },
+      "callout": {
+        "caution": "注意",
+        "important": "重要",
+        "note": "备注",
+        "tip": "提示",
+        "warning": "警告"
+      },
+      "hint": {
+        "sourceEdit": "双击切到源码编辑此块"
+      },
+      "image": {
+        "blocked": "已阻止或无法加载图片",
+        "externalBlocked": "外部文件不支持粘贴或拖入图片",
+        "insertFailed": "图片已保存但未能插入当前编辑器（可能已切换视图），请重新插入：{{path}}",
+        "loading": "正在加载本地图片"
+      },
+      "linkTooltip": "跳转到关联笔记：{{label}}",
+      "math": {
+        "placeholder": "输入 LaTeX"
+      },
+      "placeholder": "开始写作……",
+      "task": {
+        "markDone": "标记为已完成",
+        "markUndone": "标记为未完成"
+      },
+      "toolbar": {
+        "blockMath": "块级公式",
+        "bold": "粗体",
+        "callout": "标注",
+        "cancel": "取消",
+        "clearFormat": "清除格式",
+        "code": "行内代码",
+        "codeBlock": "代码块",
+        "confirm": "确定",
+        "editLink": "编辑链接",
+        "h1": "一级标题",
+        "h2": "二级标题",
+        "h3": "三级标题",
+        "h4": "四级标题",
+        "heading": "标题",
+        "hr": "分割线",
+        "image": "图片",
+        "inlineMath": "行内公式",
+        "italic": "斜体",
+        "link": "链接",
+        "linkPlaceholder": "输入链接地址",
+        "ol": "有序列表",
+        "paragraph": "正文",
+        "quote": "引用",
+        "redo": "重做",
+        "removeLink": "移除链接",
+        "strike": "删除线",
+        "task": "任务列表",
+        "ul": "无序列表",
+        "undo": "撤销",
+        "wikiLink": "双链"
+      },
+      "viewMode": {
+        "preview": "预览",
+        "source": "源码",
+        "split": "分栏",
+        "wysiwyg": "所见即所得"
+      },
+      "wiki": {
+        "noResults": "没有匹配的笔记"
+      }
     }
   },
   "noteMenu": {
@@ -218,10 +289,11 @@
     "closeTitle": "关闭设置",
     "closeToTray": "关闭到托盘",
     "defaultView": {
-      "edit": "编辑",
+      "edit": "源码",
       "label": "默认视图",
       "preview": "预览",
-      "split": "分栏"
+      "split": "分栏",
+      "wysiwyg": "所见即所得"
     },
     "fontNotice": "界面优先使用本地 HarmonyOS Sans SC 并回退至系统字体；标题内嵌思源宋体（Source Han Serif SC，Copyright 2017-2022 Adobe）。",
     "fontSize": {

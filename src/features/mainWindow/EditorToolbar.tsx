@@ -199,7 +199,10 @@ export function EditorToolbar({
           <button
             onClick={onToggleOutline}
             className={`w-7 h-7 shrink-0 flex items-center justify-center rounded-lg transition-all cursor-pointer ${
-              outlineOpen && (effectiveViewMode === "split" || effectiveViewMode === "preview")
+              outlineOpen &&
+              (effectiveViewMode === "wysiwyg" ||
+                effectiveViewMode === "split" ||
+                effectiveViewMode === "preview")
                 ? "text-bamboo bg-bamboo-mist/50"
                 : "text-ink-ghost hover:text-ink-faint hover:bg-paper-warm"
             }`}

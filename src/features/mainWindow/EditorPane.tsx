@@ -29,6 +29,9 @@ import { findWikiLinkAtOffset } from "../notes/wikiLinks";
 import type { ViewMode } from "../settings/types";
 import { applyFormat, type ToolbarButtonConfig } from "./editorFormatting";
 import { FindReplaceBar, OutlinePanel } from "./lazyPanels";
+import { WysiwygEditor, type WysiwygEditorHandleWithImage } from "../wysiwyg/WysiwygEditor";
+import { WysiwygErrorBoundary } from "./WysiwygErrorBoundary";
+import { findMatches as findMatchesInText } from "../notes/findReplace";
 
 type CssHighlightConstructor = new (...ranges: AbstractRange[]) => unknown;
 type CssHighlightRegistry = {
@@ -42,6 +45,21 @@ interface EditorPaneProps {
   splitContainerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLTextAreaElement | null>;
   previewScrollRef: RefObject<HTMLDivElement | null>;
+  /** WYSIWYG 编辑器句柄（MainWindow 持有，供撤销/双链/查找等接线）。 */
+  wysiwygEditorRef?: RefObject<WysiwygEditorHandleWithImage | null>;
+  /** WYSIWYG 滚动容器 ref（OutlinePanel 高亮 + CSS.highlights 挂载点）。 */
+  wysiwygScrollRef?: RefObject<HTMLDivElement | null>;
+  /** 工作区搜索命中偏移（WYSIWYG 下 textarea 未挂载时由编辑器定位）。 */
+  pendingHitOffset?: number | null;
+  onPendingHitOffsetConsumed?: () => void;
+  /** 图片压缩设置（WYSIWYG 粘贴/拖拽/选图共用）。 */
+  imageCompressWebp?: boolean;
+  imageCompressQuality?: number;
+  /** 取当前笔记 ID（图片切笔记防错校验）；缺省回退 selectedId。 */
+  getCurrentNoteId?: () => string | null;
+  noteTransitionKey?: number;
+  /** sourceBlock 双击 → 切源码模式并跳行（MainWindow 持有 textarea 定位）。 */
+  onRequestSourceEdit?: (startLine: number, endLine: number) => void;
   selectedId: string | null;
   isLoading: boolean;
   isExternal: boolean;
@@ -87,6 +105,15 @@ export function EditorPane({
   splitContainerRef,
   contentRef,
   previewScrollRef,
+  wysiwygEditorRef,
+  wysiwygScrollRef,
+  pendingHitOffset = null,
+  onPendingHitOffsetConsumed,
+  imageCompressWebp,
+  imageCompressQuality,
+  getCurrentNoteId,
+  noteTransitionKey = 0,
+  onRequestSourceEdit,
   selectedId,
   isLoading,
   isExternal,
@@ -132,7 +159,7 @@ export function EditorPane({
     textareaRef: contentRef,
     setContent,
     markDirty,
-    disabled: !selectedId || effectiveViewMode === "preview",
+    disabled: !selectedId || effectiveViewMode === "preview" || effectiveViewMode === "wysiwyg",
     t,
   });
 
@@ -195,7 +222,10 @@ export function EditorPane({
         : undefined;
     if (!cssRegistry || !HighlightCtor) return;
 
-    const previewEl = previewScrollRef.current;
+    const previewEl =
+      effectiveViewMode === "wysiwyg"
+        ? (wysiwygScrollRef?.current ?? null)
+        : previewScrollRef.current;
     if (
       !findOpen ||
       !findHighlight ||
@@ -237,7 +267,101 @@ export function EditorPane({
     return () => {
       cssRegistry.delete("floral-find-match");
     };
-  }, [deferredContent, effectiveViewMode, findHighlight, findOpen, previewScrollRef]);
+  }, [
+    deferredContent,
+    effectiveViewMode,
+    findHighlight,
+    findOpen,
+    previewScrollRef,
+    wysiwygScrollRef,
+  ]);
+
+  const isWysiwygView = effectiveViewMode === "wysiwyg";
+
+  const handleWysiwygFindNavigate = useCallback(
+    (match: { start: number; end: number }) => {
+      wysiwygEditorRef?.current?.find.navigateToMarkdownRange(match.start, match.end);
+    },
+    [wysiwygEditorRef],
+  );
+
+  const handleWysiwygFindReplaceMatch = useCallback(
+    (match: { start: number; end: number }, replacement: string) => {
+      wysiwygEditorRef?.current?.find.replaceAllMarkdownRanges([match], replacement);
+    },
+    [wysiwygEditorRef],
+  );
+
+  const handleWysiwygFindReplaceAll = useCallback(
+    (replacement: string) => {
+      const editorHandle = wysiwygEditorRef?.current;
+      if (!editorHandle) return;
+      const markdown = contentValueRef.current;
+      if (!findHighlight?.query) return;
+      const result = findMatchesInText(markdown, findHighlight.query, {
+        caseSensitive: findHighlight.caseSensitive,
+        regex: findHighlight.regex,
+      });
+      if (result.error || result.matches.length === 0) return;
+      editorHandle.find.replaceAllMarkdownRanges(result.matches, replacement);
+    },
+    [contentValueRef, findHighlight, wysiwygEditorRef],
+  );
+
+  const getWysiwygSelectedText = useCallback(
+    () => wysiwygEditorRef?.current?.find.getSelectionText() ?? "",
+    [wysiwygEditorRef],
+  );
+
+  /** 大纲标题 → Markdown 起始偏移。OutlineHeading.line 是 1-based 行号，
+   *  偏移只累计标题之前的行（0-based = line - 1），不能把标题行本身算进去。 */
+  const headingMarkdownOffset = useCallback(
+    (heading: OutlineHeading): number => {
+      const lines = (contentValueRef.current ?? content).split("\n");
+      const zeroBasedLine = Math.max(0, heading.line - 1);
+      return lines.slice(0, zeroBasedLine).reduce((sum, line) => sum + line.length + 1, 0);
+    },
+    [content, contentValueRef],
+  );
+
+  const handleOutlineHeadingClick = useCallback(
+    (id: string, index: number) => {
+      if (isWysiwygView) {
+        const heading = headings[index];
+        const container = wysiwygScrollRef?.current ?? null;
+        // 优先按编辑器 DOM 中的标题锚点（data-heading-index 与 headings 顺序一一对应）
+        const headingEl =
+          container?.querySelector<HTMLElement>(`[data-heading-index="${index}"]`) ?? null;
+        if (headingEl) {
+          headingEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (heading) {
+            wysiwygEditorRef?.current?.setSelectionByMarkdownOffset(headingMarkdownOffset(heading));
+          }
+          wysiwygEditorRef?.current?.focus();
+          return;
+        }
+        if (heading) {
+          // DOM 未渲染出标题锚点时按修正后的 0-based 行号回退定位。
+          wysiwygEditorRef?.current?.setSelectionByMarkdownOffset(headingMarkdownOffset(heading));
+          wysiwygEditorRef?.current?.focus();
+          return;
+        }
+      }
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    },
+    [
+      contentValueRef,
+      content,
+      headingMarkdownOffset,
+      headings,
+      isWysiwygView,
+      wysiwygEditorRef,
+      wysiwygScrollRef,
+    ],
+  );
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -249,6 +373,11 @@ export function EditorPane({
             content={content}
             contentRef={contentRef}
             focusSignal={findFocusSignal}
+            mode={isWysiwygView ? "wysiwyg" : "textarea"}
+            onNavigateMatch={isWysiwygView ? handleWysiwygFindNavigate : undefined}
+            onReplaceMatch={isWysiwygView ? handleWysiwygFindReplaceMatch : undefined}
+            onReplaceAll={isWysiwygView ? handleWysiwygFindReplaceAll : undefined}
+            getSelectedText={isWysiwygView ? getWysiwygSelectedText : undefined}
             onToggleShowReplace={onToggleFindReplace}
             onContentChange={onContentChange}
             onHighlightChange={setFindHighlight}
@@ -267,6 +396,48 @@ export function EditorPane({
           </div>
         ) : (
           <>
+            {effectiveViewMode === "wysiwyg" && (
+              <div className="flex flex-col min-h-0 flex-1 min-w-0">
+                {/* ErrorBoundary 兜住编辑器内部任何未捕获异常：降级提示 + 一键切源码/重试，
+                    绝不再让整页白屏；resetKey 随笔记/视图切换自动复位。 */}
+                <WysiwygErrorBoundary
+                  t={t}
+                  resetKey={`${selectedId ?? "none"}-${noteTransitionKey}-${effectiveViewMode}`}
+                  onRequestSourceEdit={onRequestSourceEdit}
+                >
+                  <WysiwygEditor
+                    key={`${selectedId ?? "none"}-${noteTransitionKey}`}
+                    ref={wysiwygEditorRef}
+                    t={t}
+                    content={content}
+                    onUserMarkdownChange={(nextContent) => {
+                      contentValueRef.current = nextContent;
+                      onContentChange(nextContent);
+                    }}
+                    onRequestSourceEdit={onRequestSourceEdit}
+                    onOpenWikiLink={onOpenWikiLink}
+                    noteId={selectedId}
+                    isExternal={isExternal}
+                    pendingHitOffset={pendingHitOffset}
+                    onPendingHitOffsetConsumed={onPendingHitOffsetConsumed}
+                    focusMode={focusMode}
+                    settingsOpen={settingsOpen}
+                    aboutOpen={aboutOpen}
+                    fontSize={fontSize}
+                    imageBaseDir={imageBaseDir}
+                    externalImageBaseDir={externalImageBaseDir}
+                    externalFilePath={selectedExternalFile?.filePath}
+                    notes={notes}
+                    getCurrentNoteId={getCurrentNoteId}
+                    compressWebp={imageCompressWebp}
+                    compressQuality={imageCompressQuality}
+                    scrollContainerRef={wysiwygScrollRef}
+                    noteTransitionKey={noteTransitionKey}
+                  />
+                </WysiwygErrorBoundary>
+              </div>
+            )}
+
             {(effectiveViewMode === "edit" || effectiveViewMode === "split") && (
               <div
                 className="flex flex-col min-h-0 shrink-0"
@@ -477,15 +648,21 @@ export function EditorPane({
                 </div>
               </div>
             )}
-            {outlineOpen && headings.length > 0 && effectiveViewMode !== "edit" && (
-              <Suspense fallback={null}>
-                <OutlinePanel
-                  headings={headings}
-                  previewScrollRef={previewScrollRef}
-                  onClose={onCloseOutline}
-                />
-              </Suspense>
-            )}
+            {outlineOpen &&
+              headings.length > 0 &&
+              (effectiveViewMode === "wysiwyg" ||
+                effectiveViewMode === "split" ||
+                effectiveViewMode === "preview") && (
+                <Suspense fallback={null}>
+                  <OutlinePanel
+                    headings={headings}
+                    previewScrollRef={previewScrollRef}
+                    scrollContainerRef={isWysiwygView ? wysiwygScrollRef : undefined}
+                    onHeadingClick={isWysiwygView ? handleOutlineHeadingClick : undefined}
+                    onClose={onCloseOutline}
+                  />
+                </Suspense>
+              )}
           </>
         )}
       </div>

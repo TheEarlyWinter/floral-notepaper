@@ -165,6 +165,77 @@
       "quickNotepad": "Quick Note",
       "restore": "Restore",
       "settings": "Settings"
+    },
+    "wysiwyg": {
+      "block": {
+        "source": "Raw Markdown block"
+      },
+      "callout": {
+        "caution": "Caution",
+        "important": "Important",
+        "note": "Note",
+        "tip": "Tip",
+        "warning": "Warning"
+      },
+      "hint": {
+        "sourceEdit": "Double-click to edit this block in source"
+      },
+      "image": {
+        "blocked": "Blocked or unavailable image",
+        "externalBlocked": "External files do not support pasting or dropping images",
+        "insertFailed": "Image saved but could not be inserted into the current editor (view may have changed): {{path}}",
+        "loading": "Loading local image"
+      },
+      "linkTooltip": "Open linked note: {{label}}",
+      "math": {
+        "placeholder": "Enter LaTeX"
+      },
+      "placeholder": "Start writing…",
+      "task": {
+        "markDone": "Mark as completed",
+        "markUndone": "Mark as incomplete"
+      },
+      "toolbar": {
+        "blockMath": "Block math",
+        "bold": "Bold",
+        "callout": "Callout",
+        "cancel": "Cancel",
+        "clearFormat": "Clear formatting",
+        "code": "Inline code",
+        "codeBlock": "Code block",
+        "confirm": "Confirm",
+        "editLink": "Edit link",
+        "h1": "Heading 1",
+        "h2": "Heading 2",
+        "h3": "Heading 3",
+        "h4": "Heading 4",
+        "heading": "Heading",
+        "hr": "Horizontal rule",
+        "image": "Image",
+        "inlineMath": "Inline math",
+        "italic": "Italic",
+        "link": "Link",
+        "linkPlaceholder": "Enter URL",
+        "ol": "Numbered list",
+        "paragraph": "Paragraph",
+        "quote": "Blockquote",
+        "redo": "Redo",
+        "removeLink": "Remove link",
+        "strike": "Strikethrough",
+        "task": "Task list",
+        "ul": "Bullet list",
+        "undo": "Undo",
+        "wikiLink": "Wiki link"
+      },
+      "viewMode": {
+        "preview": "Preview",
+        "source": "Source",
+        "split": "Split",
+        "wysiwyg": "WYSIWYG"
+      },
+      "wiki": {
+        "noResults": "No matching notes"
+      }
     }
   },
   "noteMenu": {
@@ -218,10 +289,11 @@
     "closeTitle": "Close Settings",
     "closeToTray": "Close to Tray",
     "defaultView": {
-      "edit": "Edit",
+      "edit": "Source",
       "label": "Default view",
       "preview": "Preview",
-      "split": "Split"
+      "split": "Split",
+      "wysiwyg": "WYSIWYG"
     },
     "fontNotice": "UI prefers locally installed HarmonyOS Sans SC with system font fallbacks; display headings embed Source Han Serif SC (Copyright 2017-2022 Adobe).",
     "fontSize": {

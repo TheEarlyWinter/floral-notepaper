@@ -7,6 +7,7 @@ import {
   FindReplaceBar,
   handleFindInputKeyDown,
   handleReplaceInputKeyDown,
+  resolveInitialFindQuery,
 } from "./FindReplaceBar";
 
 describe("FindReplaceBar", () => {
@@ -164,5 +165,40 @@ describe("FindReplaceBar", () => {
 
     expect(markup).toContain("find-replace-bar");
     expect(markup).toContain("0 / 2");
+  });
+
+  test("renders unchanged in wysiwyg mode when callbacks are provided", () => {
+    const contentRef = createRef<HTMLTextAreaElement>();
+    const markup = renderToStaticMarkup(
+      <FindReplaceBar
+        open={true}
+        showReplace={true}
+        content="hello world hello"
+        contentRef={contentRef}
+        focusSignal={1}
+        initialQuery="hello"
+        onToggleShowReplace={vi.fn()}
+        onContentChange={vi.fn()}
+        onClose={vi.fn()}
+        mode="wysiwyg"
+        onNavigateMatch={vi.fn()}
+        onReplaceMatch={vi.fn()}
+        onReplaceAll={vi.fn()}
+        getSelectedText={() => "hello"}
+      />,
+    );
+
+    expect(markup).toContain("find-replace-bar");
+    expect(markup).toContain("0 / 2");
+    expect(markup).toContain("替换");
+    expect(markup).toContain("全部替换");
+  });
+
+  test("resolveInitialFindQuery filters multiline and overly long selections", () => {
+    expect(resolveInitialFindQuery("hello")).toBe("hello");
+    expect(resolveInitialFindQuery("")).toBeNull();
+    expect(resolveInitialFindQuery(undefined)).toBeNull();
+    expect(resolveInitialFindQuery("a\nb")).toBeNull();
+    expect(resolveInitialFindQuery("x".repeat(201))).toBeNull();
   });
 });

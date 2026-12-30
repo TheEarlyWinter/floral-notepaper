@@ -1078,3 +1078,592 @@ input::placeholder {
 :root[data-theme="dark"] ::highlight(floral-find-match) {
   background-color: rgba(251, 191, 36, 0.3);
 }
+
+/* ═══ WYSIWYG (MainWindow only) ═══ */
+/* 全部选择器严格限定在 .floral-wysiwyg-editor / .floral-wysiwyg-bubble 之下，
+   不影响预览区、便笺、磁贴；颜色只用花笺语义 Token（随主题 / 预设自动切换）。 */
+
+/* ── 编辑区根容器与正文 ── */
+.floral-wysiwyg-editor {
+  max-width: var(--editor-max-width);
+  margin-left: auto;
+  margin-right: auto;
+  font-family: var(--editor-font-family);
+  line-height: var(--editor-line-height);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.floral-wysiwyg-editor .ProseMirror {
+  outline: none;
+  min-height: 12rem;
+  padding: 0 0 4rem;
+  caret-color: var(--color-bamboo);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.floral-wysiwyg-editor .ProseMirror ::selection {
+  background: var(--color-bamboo-glow);
+}
+.floral-wysiwyg-editor .ProseMirror > :first-child {
+  margin-top: 0;
+}
+.floral-wysiwyg-editor .ProseMirror p {
+  margin: 0.45em 0;
+  line-height: var(--editor-line-height);
+}
+.floral-wysiwyg-editor .ProseMirror p + p {
+  margin-top: calc(0.45em + var(--editor-paragraph-spacing));
+}
+
+/* ── 标题字号阶梯 ── */
+.floral-wysiwyg-editor .ProseMirror :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--color-ink);
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  margin: 1.15em 0 0.45em;
+  scroll-margin-top: 1rem;
+}
+.floral-wysiwyg-editor .ProseMirror h1 {
+  font-size: 1.75em;
+  letter-spacing: 0.02em;
+  padding-bottom: 0.22em;
+  border-bottom: 1px solid var(--color-paper-deep);
+}
+.floral-wysiwyg-editor .ProseMirror h2 {
+  font-size: 1.4em;
+}
+.floral-wysiwyg-editor .ProseMirror h3 {
+  font-size: 1.18em;
+}
+.floral-wysiwyg-editor .ProseMirror h4 {
+  font-size: 1.05em;
+}
+.floral-wysiwyg-editor .ProseMirror h5 {
+  font-size: 0.95em;
+  color: var(--color-ink-soft);
+}
+.floral-wysiwyg-editor .ProseMirror h6 {
+  font-size: 0.88em;
+  color: var(--color-ink-faint);
+  letter-spacing: 0.04em;
+}
+
+/* ── 行内文本格式 ── */
+.floral-wysiwyg-editor .ProseMirror strong {
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.floral-wysiwyg-editor .ProseMirror em {
+  font-style: italic;
+  color: var(--color-bamboo-light);
+}
+.floral-wysiwyg-editor .ProseMirror s {
+  color: var(--color-ink-faint);
+  text-decoration: line-through;
+}
+.floral-wysiwyg-editor .ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 0.12em 0.4em;
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--color-bamboo);
+}
+.floral-wysiwyg-editor .ProseMirror a {
+  color: var(--color-bamboo);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.floral-wysiwyg-editor .ProseMirror a:hover {
+  color: var(--color-bamboo-light);
+}
+
+/* ── 列表 / 待办 ── */
+.floral-wysiwyg-editor .ProseMirror ul,
+.floral-wysiwyg-editor .ProseMirror ol {
+  margin: 0.5em 0;
+  padding-left: 1.5em;
+}
+.floral-wysiwyg-editor .ProseMirror ul {
+  list-style: disc outside;
+}
+.floral-wysiwyg-editor .ProseMirror ol {
+  list-style: decimal outside;
+}
+.floral-wysiwyg-editor .ProseMirror li {
+  margin: 0.15em 0;
+  line-height: var(--editor-line-height);
+}
+.floral-wysiwyg-editor .ProseMirror li > p {
+  margin: 0.15em 0;
+}
+.floral-wysiwyg-editor .ProseMirror li::marker {
+  color: var(--color-bamboo-light);
+}
+.floral-wysiwyg-editor .ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.25em;
+}
+.floral-wysiwyg-editor .ProseMirror li:is(.task-item, [data-type="taskItem"]) {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+  margin: 0.25em 0;
+  list-style: none;
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.1em;
+  height: calc(1em * var(--editor-line-height));
+  margin: 0;
+  cursor: pointer;
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 1em;
+  height: 1em;
+  margin: 0;
+  border: 1.5px solid var(--color-ink-ghost);
+  border-radius: 4px;
+  background: var(--color-cloud);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-checkbox:hover {
+  border-color: var(--color-bamboo);
+  box-shadow: 0 0 0 3px var(--color-bamboo-mist);
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-checkbox:active {
+  transform: scale(0.92);
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-checkbox:focus-visible {
+  outline: 2px solid var(--color-bamboo-light);
+  outline-offset: 2px;
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-checkbox:checked {
+  border-color: var(--color-bamboo);
+  background: var(--color-bamboo);
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-checkbox:checked::before {
+  content: "";
+  width: 0.3em;
+  height: 0.55em;
+  border: solid var(--color-cloud);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-0.08em) rotate(45deg);
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.floral-wysiwyg-editor .ProseMirror .task-item-content > p {
+  margin: 0.15em 0;
+}
+.floral-wysiwyg-editor
+  .ProseMirror
+  li:is(.task-item, [data-type="taskItem"])[data-checked="true"]
+  .task-item-content {
+  color: var(--color-ink-ghost);
+  text-decoration: line-through;
+  text-decoration-color: var(--color-ink-ghost);
+  transition: color 0.2s ease;
+}
+
+/* ── 引用 ── */
+.floral-wysiwyg-editor .ProseMirror blockquote {
+  margin: 0.75em 0;
+  padding: 0.15em 0 0.15em 1em;
+  border-left: 3px solid var(--color-bamboo-light);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--color-bamboo-mist) 45%, transparent);
+  color: var(--color-ink-soft);
+}
+.floral-wysiwyg-editor .ProseMirror blockquote p {
+  margin: 0.3em 0;
+}
+
+/* ── 代码块 ── */
+.floral-wysiwyg-editor .ProseMirror pre {
+  margin: 0.75em 0;
+  padding: 0.85em 1em;
+  border: 1px solid var(--code-border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  line-height: 1.65;
+  overflow-x: auto;
+  tab-size: var(--tab-indent-size, 2);
+  white-space: pre;
+}
+.floral-wysiwyg-editor .ProseMirror pre code {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: 1em;
+}
+
+/* ── 分割线 ── */
+.floral-wysiwyg-editor .ProseMirror hr {
+  width: 100%;
+  margin: 1.4em auto;
+  border: 0;
+  border-top: 1px solid var(--color-paper-deep);
+}
+.floral-wysiwyg-editor .ProseMirror hr.ProseMirror-selectednode {
+  border-top-color: var(--color-bamboo-light);
+}
+
+/* ── 表格 ── */
+.floral-wysiwyg-editor .ProseMirror .tableWrapper {
+  margin: 0.8em 0;
+  overflow-x: auto;
+}
+.floral-wysiwyg-editor .ProseMirror table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  border: 1px solid var(--color-paper-deep);
+  border-radius: 8px;
+  font-size: 0.95em;
+}
+.floral-wysiwyg-editor .ProseMirror th,
+.floral-wysiwyg-editor .ProseMirror td {
+  position: relative;
+  min-width: 4em;
+  padding: 0.45em 0.7em;
+  border: 1px solid var(--color-paper-deep);
+  vertical-align: top;
+  text-align: left;
+}
+.floral-wysiwyg-editor .ProseMirror th {
+  background: var(--color-paper-warm);
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.floral-wysiwyg-editor .ProseMirror th p,
+.floral-wysiwyg-editor .ProseMirror td p {
+  margin: 0;
+}
+.floral-wysiwyg-editor .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--color-bamboo-mist) 70%, transparent);
+  pointer-events: none;
+}
+.floral-wysiwyg-editor .ProseMirror .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: 0;
+  width: 4px;
+  background: var(--color-bamboo-light);
+  pointer-events: none;
+}
+
+/* ── Callout（.markdown-alert 已有全局配色，这里只做编辑器内细节收敛） ── */
+.floral-wysiwyg-editor .ProseMirror .markdown-alert {
+  margin: 0.8em 0;
+  padding: 0.7em 0.95em;
+  border-radius: 0 8px 8px 0;
+  border-left-width: 3px;
+}
+.floral-wysiwyg-editor .ProseMirror .markdown-alert-title {
+  margin-bottom: 0.3em;
+  font-size: 0.85em;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+.floral-wysiwyg-editor .ProseMirror .markdown-alert > p:not(.markdown-alert-title) {
+  margin: 0.25em 0;
+}
+
+/* ── WikiLink 胶囊 ── */
+.floral-wysiwyg-editor .ProseMirror .wiki-link-node {
+  display: inline-flex;
+  align-items: baseline;
+  padding: 0 0.45em;
+  border-radius: 999px;
+  background: var(--color-bamboo-mist);
+  color: var(--color-bamboo);
+  font-size: 0.94em;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.floral-wysiwyg-editor .ProseMirror .wiki-link-node:hover {
+  background: var(--color-bamboo-glow);
+}
+.floral-wysiwyg-editor .ProseMirror .wiki-link-node.ProseMirror-selectednode {
+  outline: 2px solid var(--color-bamboo-light);
+  outline-offset: 1px;
+}
+.floral-wysiwyg-editor .ProseMirror .wysiwyg-wiki-suggestion {
+  border-radius: 4px;
+  background: var(--color-bamboo-mist);
+  color: var(--color-bamboo);
+}
+
+/* ── KaTeX 公式 ── */
+.floral-wysiwyg-editor .ProseMirror .math-node {
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.floral-wysiwyg-editor .ProseMirror .math-inline {
+  display: inline-block;
+  margin: 0 0.1em;
+  padding: 0 0.2em;
+}
+.floral-wysiwyg-editor .ProseMirror .math-block {
+  display: block;
+  margin: 0.8em 0;
+  padding: 0.6em 0.8em;
+  background: var(--color-paper-warm);
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.floral-wysiwyg-editor .ProseMirror .math-node:hover {
+  background: var(--color-bamboo-mist);
+}
+.floral-wysiwyg-editor .ProseMirror .math-node.selected,
+.floral-wysiwyg-editor .ProseMirror .math-node.ProseMirror-selectednode {
+  box-shadow: 0 0 0 2px var(--color-bamboo-light);
+}
+.floral-wysiwyg-editor .ProseMirror .math-edit-input {
+  width: min(100%, 22rem);
+  padding: 0.25em 0.5em;
+  border: 1px solid var(--color-bamboo-light);
+  border-radius: 6px;
+  background: var(--color-cloud);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  outline: none;
+}
+.floral-wysiwyg-editor .ProseMirror .katex {
+  font-size: 1.05em;
+}
+.floral-wysiwyg-editor .ProseMirror .katex-display {
+  margin: 0;
+}
+.floral-wysiwyg-editor .ProseMirror .math-fallback {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+/* ── 图片 ── */
+.floral-wysiwyg-editor .ProseMirror .image-node {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  border-radius: 8px;
+}
+.floral-wysiwyg-editor .ProseMirror .image-node.selected,
+.floral-wysiwyg-editor .ProseMirror .image-node.ProseMirror-selectednode {
+  box-shadow: 0 0 0 2px var(--color-bamboo-light);
+}
+.floral-wysiwyg-editor .ProseMirror .wysiwyg-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+.floral-wysiwyg-editor .ProseMirror .markdown-image-loading,
+.floral-wysiwyg-editor .ProseMirror .markdown-image-blocked {
+  color: var(--color-ink-ghost);
+  font-size: 0.85em;
+}
+
+/* ── sourceBlock 兜底卡片 ── */
+.floral-wysiwyg-editor .ProseMirror .source-block-card {
+  position: relative;
+  margin: 0.9em 0;
+  padding: 0.7em 0.9em;
+  border: 1px dashed var(--color-paper-deep);
+  border-radius: 8px;
+  background: var(--color-paper-warm);
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+}
+.floral-wysiwyg-editor .ProseMirror .source-block-card.selected,
+.floral-wysiwyg-editor .ProseMirror .source-block-card.ProseMirror-selectednode {
+  border-color: var(--color-bamboo-light);
+  box-shadow: 0 0 0 1px var(--color-bamboo-glow);
+}
+.floral-wysiwyg-editor .ProseMirror .source-block-badge {
+  position: absolute;
+  top: -0.7em;
+  left: 0.7em;
+  padding: 0 0.4em;
+  border-radius: 4px;
+  background: var(--color-paper-deep);
+  color: var(--color-ink-faint);
+  font-family: var(--font-body);
+  font-size: 0.78em;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+.floral-wysiwyg-editor .ProseMirror .source-block-pre {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  font-size: 1em;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── Placeholder 提示 ── */
+.floral-wysiwyg-editor .ProseMirror .is-editor-empty::before,
+.floral-wysiwyg-editor .ProseMirror .is-empty[data-placeholder]::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--color-ink-ghost);
+  font-style: normal;
+  pointer-events: none;
+}
+
+/* ── 选中原子节点 / 光标装饰 ── */
+.floral-wysiwyg-editor .ProseMirror .ProseMirror-selectednode {
+  outline: 2px solid var(--color-bamboo-light);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.floral-wysiwyg-editor .ProseMirror-gapcursor::after {
+  border-top: 1px solid var(--color-bamboo);
+}
+
+/* ── 查找命中高亮（编辑器内 Decoration 类名） ── */
+.floral-wysiwyg-editor .ProseMirror .find-highlight-match {
+  border-radius: 2px;
+  background-color: color-mix(in srgb, var(--color-bamboo-glow) 80%, transparent);
+}
+.floral-wysiwyg-editor .ProseMirror .find-highlight-active {
+  border-radius: 2px;
+  background-color: var(--color-bamboo-glow);
+  box-shadow: 0 0 0 1px var(--color-bamboo-light);
+}
+
+/* ── 选中文本悬浮工具条（WysiwygBubbleMenu，strategy: fixed 由 JS 写 left/top） ── */
+.floral-wysiwyg-bubble {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  padding: 3px 5px;
+  border: 1px solid var(--color-paper-deep);
+  border-radius: 10px;
+  background: var(--color-cloud);
+  box-shadow:
+    0 6px 20px var(--color-shadow-deep),
+    0 1px 2px var(--color-shadow);
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  font-family: var(--font-body);
+  transition: opacity 0.12s ease;
+}
+.floral-wysiwyg-bubble[data-ready="false"],
+.floral-wysiwyg-bubble[data-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.floral-wysiwyg-bubble::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── [[ 双链补全浮层（WikiLinkSuggestionList，挂 document.body，JS 写 left/top） ── */
+.floral-wysiwyg-suggestion {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  min-width: 12rem;
+  max-width: min(22rem, calc(100vw - 16px));
+  max-height: min(18rem, calc(100vh - 16px));
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--color-paper-deep);
+  border-radius: 10px;
+  background: var(--color-cloud);
+  box-shadow:
+    0 6px 20px var(--color-shadow-deep),
+    0 1px 2px var(--color-shadow);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.floral-wysiwyg-suggestion-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+  width: 100%;
+  padding: 0.3em 0.5em;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.floral-wysiwyg-suggestion-item:hover {
+  background: var(--color-bamboo-mist);
+}
+.floral-wysiwyg-suggestion-item.is-active,
+.floral-wysiwyg-suggestion-item[data-active="true"] {
+  background: var(--color-bamboo-mist);
+  color: var(--color-bamboo);
+}
+.floral-wysiwyg-suggestion-title {
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.floral-wysiwyg-suggestion-category {
+  flex-shrink: 0;
+  color: var(--color-ink-ghost);
+  font-size: 0.78em;
+}
+.floral-wysiwyg-suggestion-empty {
+  padding: 0.45em 0.6em;
+  color: var(--color-ink-ghost);
+  font-size: 0.82em;
+}
