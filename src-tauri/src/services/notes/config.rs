@@ -1,6 +1,8 @@
 use super::migration::{
-    canonical_for_compare, copy_dir_recursive, known_data_migration_candidates, remap_path_prefix,
+    canonical_for_compare, copy_dir_recursive, copy_file_no_overwrite,
+    known_data_migration_candidates, remap_path_prefix,
 };
+use super::store::{current_thread_holds_metadata_lock, lock_metadata_mutation_for_dirs};
 use super::types::{AppConfig, AppError};
 use super::NoteStore;
 use crate::json_io::write_json_atomic;
@@ -230,46 +232,70 @@ impl NoteStore {
     }
 
     pub fn load_config(&self) -> Result<AppConfig, AppError> {
-        let _lock = lock_config()?;
-        self.ensure_config_dir()?;
         let path = self.config_path();
-        if !path.exists() {
-            self.migrate_config_from_legacy()?;
-        }
-        if !path.exists() {
-            // 直接写盘创建默认配置（锁内），不再调 save_config 避免递归锁
-            let mut config = self.default_config();
-            config.data_dir = Some(self.data_dir.to_string_lossy().to_string());
-            config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
-            config.image_compress_quality =
-                normalize_image_compress_quality(config.image_compress_quality);
-            is_safe_data_dir(&self.data_dir)?;
-            fs::create_dir_all(self.data_dir.join("notes"))?;
-            write_json_atomic(&path, &config)?;
-            self.mark_macos_shortcut_migration_handled()?;
-            return Ok(config);
-        }
+        let mut config = {
+            let lock = lock_config()?;
+            self.ensure_config_dir()?;
+            if !path.exists() {
+                self.migrate_config_from_legacy()?;
+            }
+            if !path.exists() {
+                // 直接写盘创建默认配置（锁内），不再调 save_config 避免递归锁
+                let mut config = self.default_config();
+                config.data_dir = Some(self.data_dir.to_string_lossy().to_string());
+                config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
+                config.image_compress_quality =
+                    normalize_image_compress_quality(config.image_compress_quality);
+                is_safe_data_dir(&self.data_dir)?;
+                fs::create_dir_all(self.data_dir.join("notes"))?;
+                write_json_atomic(&path, &config)?;
+                self.mark_macos_shortcut_migration_handled()?;
+                return Ok(config);
+            }
 
-        let mut config: AppConfig = serde_json::from_str(&fs::read_to_string(&path)?)?;
-        config.default_view_mode = normalize_view_mode(&config.default_view_mode);
-        // config 中记录的 dataDir 是上次运行时数据所在位置；若本次 resolve 出的
-        // self.data_dir 与之不同（如 FLORAL_NOTEPAPER_DATA_DIR 被改），尝试搬运旧数据
+            let mut config: AppConfig = serde_json::from_str(&fs::read_to_string(&path)?)?;
+            config.default_view_mode = normalize_view_mode(&config.default_view_mode);
+            if !self.data_dir_needs_relocation(&config)? {
+                self.finalize_loaded_config(&path, &mut config)?;
+                return Ok(config);
+            }
+            // 需要搬运旧数据目录：先释放 CONFIG_LOCK，再按固定锁序获取
+            // metadata.json.lock（目标目录 + 源目录），绝不能在持 CONFIG_LOCK
+            // 时去获取 metadata.json.lock（会与 ensure_storage_locked 形成 AB-BA）。
+            drop(lock);
+            config
+        };
+
+        let old_dir = config.data_dir.as_ref().map(PathBuf::from);
+        let _metadata_locks = if current_thread_holds_metadata_lock() {
+            None
+        } else if let Some(old_dir) = old_dir.as_deref() {
+            Some(lock_metadata_mutation_for_dirs(&[&self.data_dir, old_dir])?)
+        } else {
+            None
+        };
         self.migrate_data_dir_if_relocated(&mut config)?;
+        let _config_lock = lock_config()?;
+        self.finalize_loaded_config(&path, &mut config)?;
+        Ok(config)
+    }
+
+    fn finalize_loaded_config(&self, path: &Path, config: &mut AppConfig) -> Result<(), AppError> {
         config.data_dir = Some(self.data_dir.to_string_lossy().to_string());
         config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
         config.image_compress_quality =
             normalize_image_compress_quality(config.image_compress_quality);
         // 只有内容实际变化才写盘：避免每次读取都 fsync 重写 config
-        let mut serialized = serde_json::to_vec_pretty(&config)?;
+        let mut serialized = serde_json::to_vec_pretty(&*config)?;
         serialized.push(b'\n');
-        if fs::read(&path).unwrap_or_default() != serialized {
-            write_json_atomic(&path, &config)?;
+        if fs::read(path).unwrap_or_default() != serialized {
+            write_json_atomic(path, &*config)?;
         }
         fs::create_dir_all(self.data_dir.join("notes"))?;
-        if self.migrate_macos_shortcut_default(&mut config)? {
-            write_json_atomic(&path, &config)?;
+        if self.migrate_macos_shortcut_default(config)? {
+            write_json_atomic(path, &*config)?;
         }
-        Ok(config)
+        Ok(())
     }
 
     /// 仅更新浮窗字号：在配置锁内重新读取最新 config.json，避免与其它窗口
@@ -421,6 +447,8 @@ impl NoteStore {
     }
 
     pub fn migrate_data_to(&self, new_data_dir: &Path) -> Result<NoteStore, AppError> {
+        // 先完成可能的目录重定位检查，避免持 metadata 锁时再进入迁移锁路径。
+        self.load_config()?;
         // 迁移期间持元数据锁：避免与在途写命令竞态
         // （写旧目录的请求在清理阶段可能打到已删除的目录上）
         let _lock = self.lock_metadata_mutation()?;
@@ -456,7 +484,7 @@ impl NoteStore {
             if src.is_dir() {
                 copy_dir_recursive(&src, &dst)?;
             } else {
-                fs::copy(&src, &dst)?;
+                copy_file_no_overwrite(&src, &dst)?;
             }
         }
 
@@ -507,24 +535,32 @@ impl NoteStore {
         Ok(new_store)
     }
 
-    // 跨重启自动迁移：config 持久化的 dataDir 与本次 resolve 的 self.data_dir 不一致时
-    // （典型为修改 FLORAL_NOTEPAPER_DATA_DIR 环境变量），先完整复制，再重建派生索引，
-    // 最后才删除旧数据。复制/重建任何一步失败，都不修改 config 且旧数据保持完整。
-    fn migrate_data_dir_if_relocated(&self, config: &mut AppConfig) -> Result<(), AppError> {
+    fn data_dir_needs_relocation(&self, config: &AppConfig) -> Result<bool, AppError> {
         let Some(ref last_dir) = config.data_dir else {
-            return Ok(());
+            return Ok(false);
         };
         let old_dir = PathBuf::from(last_dir);
         if canonical_for_compare(&old_dir) == canonical_for_compare(&self.data_dir)
             || !old_dir.exists()
         {
+            return Ok(false);
+        }
+        Ok(!self.data_dir_has_user_data()?)
+    }
+
+    // 跨重启自动迁移：config 持久化的 dataDir 与本次 resolve 的 self.data_dir 不一致时
+    // （典型为修改 FLORAL_NOTEPAPER_DATA_DIR 环境变量），先完整复制，再重建派生索引，
+    // 最后才删除旧数据。复制/重建任何一步失败，都不修改 config 且旧数据保持完整。
+    fn migrate_data_dir_if_relocated(&self, config: &mut AppConfig) -> Result<(), AppError> {
+        if !self.data_dir_needs_relocation(config)? {
             return Ok(());
         }
-        match self.data_dir_has_user_data() {
-            Ok(true) => return Ok(()),
-            Err(error) => return Err(error),
-            Ok(false) => {}
-        }
+        let old_dir = PathBuf::from(
+            config
+                .data_dir
+                .as_ref()
+                .expect("relocation check requires previous data dir"),
+        );
 
         eprintln!(
             "data dir relocated, migrating from {} to {}",
@@ -543,7 +579,7 @@ impl NoteStore {
                 if src.is_dir() {
                     copy_dir_recursive(&src, &dst)?;
                 } else {
-                    fs::copy(&src, &dst)?;
+                    copy_file_no_overwrite(&src, &dst)?;
                 }
                 copied_items.push(item);
             }

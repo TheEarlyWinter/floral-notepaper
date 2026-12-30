@@ -2426,3 +2426,198 @@ fn sync_metadata_lock_serializes_with_note_store_reads_and_writes() {
     assert_eq!(reloaded.content, "并发更新后的正文");
     assert_eq!(reloaded.tags, ["sync"]);
 }
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn windows_case_alias_bare_note_migration_refuses_to_merge_into_existing_file() {
+    let store = test_store("case-alias-bare-migration");
+    let bare = bare_id_note("abc", "");
+    let existing = NoteMetadata {
+        id: "abc_hello".into(),
+        title: "Hello".into(),
+        file_name: "abc_hello.md".into(),
+        ..bare_id_note("abc_hello", "")
+    };
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![bare.clone(), existing.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(store.notes_dir().join("abc.md"), "Hello").expect("write abc");
+    fs::write(store.notes_dir().join("abc_hello.md"), "Hello").expect("write existing");
+
+    let listed = store.list_notes().expect("list notes");
+    assert_eq!(listed.len(), 2);
+    let bare_listed = listed
+        .iter()
+        .find(|item| item.id == "abc")
+        .expect("bare note listed");
+    let existing_listed = listed
+        .iter()
+        .find(|item| item.id == "abc_hello")
+        .expect("existing note listed");
+    assert_eq!(bare_listed.file_name, "abc.md");
+    assert_eq!(existing_listed.file_name, "abc_hello.md");
+    assert_eq!(store.read_note("abc").expect("read bare").content, "Hello");
+    assert_eq!(
+        store.read_note("abc_hello").expect("read existing").content,
+        "Hello"
+    );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn same_note_title_case_only_change_saves_without_self_conflict() {
+    let store = test_store("case-only-title-rename");
+    let created = store
+        .create_note(SaveNoteRequest {
+            title: "foo".into(),
+            content: "正文一".into(),
+            category: String::new(),
+            tags: Some(Vec::new()),
+            pinned: Some(false),
+        })
+        .expect("create note");
+    assert!(
+        created.file_name.ends_with("_foo.md"),
+        "unexpected file name: {}",
+        created.file_name
+    );
+
+    let updated = store
+        .update_note(
+            &created.id,
+            SaveNoteRequest {
+                title: "Foo".into(),
+                content: "正文二".into(),
+                category: String::new(),
+                tags: Some(Vec::new()),
+                pinned: Some(false),
+            },
+        )
+        .expect("case-only rename should succeed");
+    assert!(
+        updated.file_name.ends_with("_Foo.md"),
+        "unexpected renamed file: {}",
+        updated.file_name
+    );
+    assert_ne!(updated.file_name, created.file_name);
+
+    let read = store.read_note(&created.id).expect("read updated note");
+    assert_eq!(read.title, "Foo");
+    assert_eq!(read.file_name, updated.file_name);
+    assert_eq!(read.content, "正文二");
+    let leftovers = fs::read_dir(store.notes_dir())
+        .expect("read notes dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".tmp-") || name.starts_with(".bak-"))
+        .collect::<Vec<_>>();
+    assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+}
+
+#[test]
+fn delete_category_refuses_to_overwrite_existing_root_file() {
+    let store = test_store("delete-category-conflict");
+    let note = store
+        .create_note(SaveNoteRequest {
+            title: "分类笔记".into(),
+            content: "分类里的原正文".into(),
+            category: "工作".into(),
+            tags: Some(Vec::new()),
+            pinned: Some(false),
+        })
+        .expect("create note in category");
+    let category_path = store.notes_dir().join("工作").join(&note.file_name);
+    let root_path = store.notes_dir().join(&note.file_name);
+    fs::create_dir_all(store.notes_dir()).expect("ensure root notes dir");
+    fs::write(&root_path, "根目录已有未登记文件").expect("write root file");
+
+    let error = store
+        .delete_category("工作")
+        .expect_err("must reject overwriting existing root file");
+    assert_eq!(error.code, "noteFileConflict");
+    assert_eq!(
+        fs::read_to_string(&category_path).expect("category file"),
+        "分类里的原正文"
+    );
+    assert_eq!(
+        fs::read_to_string(&root_path).expect("root file"),
+        "根目录已有未登记文件"
+    );
+    let listed = store.list_notes().expect("list notes");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, note.id);
+    assert_eq!(listed[0].category, "工作");
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").content,
+        "分类里的原正文"
+    );
+}
+
+#[test]
+fn move_note_to_category_refuses_to_overwrite_unregistered_target() {
+    let store = test_store("move-to-category-conflict");
+    let note = store
+        .create_note(save_request("移动笔记", "原分类正文"))
+        .expect("create note");
+    store.create_category("归档").expect("create category");
+    let old_path = store.notes_dir().join(&note.file_name);
+    let new_path = store.notes_dir().join("归档").join(&note.file_name);
+    fs::write(&new_path, "目标目录已有未登记文件").expect("write unregistered target");
+
+    let error = store
+        .move_note_to_category(&note.id, "归档")
+        .expect_err("must reject overwriting unregistered target");
+    assert_eq!(error.code, "noteFileConflict");
+    assert_eq!(
+        fs::read_to_string(&old_path).expect("old file"),
+        "原分类正文"
+    );
+    assert_eq!(
+        fs::read_to_string(&new_path).expect("target file"),
+        "目标目录已有未登记文件"
+    );
+    let listed = store.list_notes().expect("list notes");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].category, "");
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").content,
+        "原分类正文"
+    );
+}
+
+#[test]
+fn legacy_v1_fts_fingerprint_triggers_full_rebuild() {
+    let store = test_store("fts-v1-upgrade");
+    let note = store
+        .create_note(SaveNoteRequest {
+            title: "旧版索引".into(),
+            content: "旧版指纹升级后应重建并搜到水稻田".into(),
+            category: String::new(),
+            tags: Some(Vec::new()),
+            pinned: Some(false),
+        })
+        .expect("create note");
+    // 模拟升级前残留的旧版指纹与缺失的 FTS 行
+    crate::services::db::db_fts_delete(store.data_dir(), &note.id).expect("remove fts row");
+    crate::services::db::db_set_fts_fingerprint(store.data_dir(), "legacy-v1-fingerprint")
+        .expect("set legacy fingerprint");
+    assert!(
+        crate::services::db::db_fts_is_current(store.data_dir(), "legacy-v1-fingerprint")
+            .expect("check legacy fingerprint")
+    );
+
+    let results = store
+        .search_content("水稻田")
+        .expect("search after fingerprint upgrade");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].note_id, note.id);
+    assert!(
+        !crate::services::db::db_fts_is_current(store.data_dir(), "legacy-v1-fingerprint")
+            .expect("legacy fingerprint replaced")
+    );
+}

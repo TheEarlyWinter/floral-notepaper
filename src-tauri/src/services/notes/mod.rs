@@ -9,12 +9,12 @@ mod versions;
 pub(crate) use config::default_config_dir;
 pub(crate) use store::lock_metadata_mutation_for_dir;
 pub use store::NoteStore;
+pub(crate) use types::{
+    canonical_note_path_key, validate_metadata, validate_metadata_json, validate_note_id,
+    validate_relative_file_name, MetadataFile,
+};
 #[allow(unused_imports)]
 pub(crate) use types::{validate_category_name, validate_note_file_name};
-pub(crate) use types::{
-    validate_metadata, validate_metadata_json, validate_note_id, validate_relative_file_name,
-    MetadataFile,
-};
 pub use types::{
     AppConfig, AppError, MergeNotesRequest, Note, NoteMetadata, NoteTemplate, NoteVersion,
     SaveNoteRequest,

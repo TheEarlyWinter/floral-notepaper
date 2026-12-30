@@ -354,13 +354,27 @@ pub(crate) fn validate_note_file_name(file_name: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 笔记路径在本地文件系统上的归属比较键：Windows/macOS 默认大小写不敏感，
+/// 若按原始字符串判重，`abc_Hello.md` 与 `abc_hello.md` 会被当成两个文件，
+/// 实际却落在同一物理路径上，导致两条元数据互相覆盖/合并。
+pub(crate) fn canonical_note_path_key(category: &str, file_name: &str) -> (String, String) {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        (category.to_lowercase(), file_name.to_lowercase())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        (category.to_string(), file_name.to_string())
+    }
+}
+
 pub(crate) fn validate_metadata(metadata: &MetadataFile) -> Result<(), AppError> {
     let mut paths = std::collections::HashSet::with_capacity(metadata.notes.len());
     for note in &metadata.notes {
         validate_note_id(&note.id)?;
         validate_category_name(&note.category)?;
         validate_note_file_name(&note.file_name)?;
-        if !paths.insert((note.category.as_str(), note.file_name.as_str())) {
+        if !paths.insert(canonical_note_path_key(&note.category, &note.file_name)) {
             return Err(AppError::new(
                 "duplicateNotePath",
                 format!(

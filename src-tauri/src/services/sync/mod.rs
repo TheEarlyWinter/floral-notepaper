@@ -8,8 +8,8 @@ use crate::{
     json_io::write_json_atomic,
     services::{
         notes::{
-            default_store, validate_metadata, AppConfig, AppError, MetadataFile, NoteMetadata,
-            NoteStore,
+            default_store, lock_metadata_mutation_for_dir, validate_metadata, AppConfig, AppError,
+            MetadataFile, NoteMetadata, NoteStore,
         },
         reminders::{Reminder, ReminderFile},
     },
@@ -466,6 +466,21 @@ pub(crate) fn allocate_conflict_copy_path(
     )
 }
 
+/// 固定锁序：.sync-run.lock（调用方已持）→ metadata.json.lock → REMINDER_LOCK。
+/// 同步写入 reminders.json 时必须与本地提醒读写互斥。
+pub(crate) fn with_metadata_and_reminder_lock<T>(
+    data_dir: &Path,
+    rel_path: &str,
+    f: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let _metadata_lock = lock_metadata_mutation_for_dir(data_dir)?;
+    if rel_path == "reminders.json" {
+        crate::services::reminders::with_lock(f)
+    } else {
+        f()
+    }
+}
+
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -568,7 +583,11 @@ pub(crate) fn merge_metadata_bytes(
         }
     }
 
-    let mut out = serde_json::to_vec_pretty(&MetadataFile { notes: merged }).ok()?;
+    let merged_file = MetadataFile { notes: merged };
+    // 写盘前再次校验：尤其拦截 Windows/macOS 大小写等价的重复路径，
+    // 合并失败时调用方保留冲突备份并拒绝写出非法 metadata.json。
+    validate_metadata(&merged_file).ok()?;
+    let mut out = serde_json::to_vec_pretty(&merged_file).ok()?;
     out.push(b'\n');
     Some(out)
 }

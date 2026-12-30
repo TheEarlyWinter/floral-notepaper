@@ -130,6 +130,7 @@ impl NoteStore {
     }
 
     pub fn restore_note_version(&self, id: &str, version_id: &str) -> Result<Note, AppError> {
+        self.load_config()?;
         let _lock = self.lock_metadata_mutation()?;
         self.ensure_storage_locked()?;
         let version_path = self.note_version_path(id, version_id)?;

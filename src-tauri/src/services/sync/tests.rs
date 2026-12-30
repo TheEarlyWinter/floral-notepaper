@@ -9,7 +9,7 @@ use super::{
     should_run_auto_sync,
     webdav::{
         plan_three_way_sync, sync_with_transport, ConflictBaselinePair, HttpWebDavTransport,
-        SyncAction, WebDavConfig, WebDavTransport,
+        LocalBaselineManifest, SyncAction, SyncManifest, WebDavConfig, WebDavTransport,
     },
     SyncFileDigest, SyncProvider, SyncRunState, SyncState,
 };
@@ -711,4 +711,128 @@ fn secrets_handle_unavailable_keyring_and_validation_gracefully() {
     );
 
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn webdav_delete_remote_skips_when_local_file_reappears_before_delete() {
+    struct ReappearTransport {
+        inner: InMemoryWebDavTransport,
+        data_dir: PathBuf,
+        reappear_rel_path: String,
+        delete_calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl WebDavTransport for ReappearTransport {
+        fn test_connection(&self, cfg: &WebDavConfig) -> Result<(), AppError> {
+            self.inner.test_connection(cfg)
+        }
+
+        fn ensure_dir(&self, cfg: &WebDavConfig, rel_dir: &str) -> Result<(), AppError> {
+            self.inner.ensure_dir(cfg, rel_dir)
+        }
+
+        fn get_file(
+            &self,
+            cfg: &WebDavConfig,
+            rel_path: &str,
+        ) -> Result<Option<Vec<u8>>, AppError> {
+            if rel_path == ".sync-manifest.json" {
+                let local_path = self.data_dir.join(&self.reappear_rel_path);
+                if let Some(parent) = local_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&local_path, "reappeared-local")?;
+            }
+            self.inner.get_file(cfg, rel_path)
+        }
+
+        fn put_file(
+            &self,
+            cfg: &WebDavConfig,
+            rel_path: &str,
+            bytes: &[u8],
+        ) -> Result<(), AppError> {
+            self.inner.put_file(cfg, rel_path, bytes)
+        }
+
+        fn delete_file(&self, cfg: &WebDavConfig, rel_path: &str) -> Result<(), AppError> {
+            self.delete_calls
+                .lock()
+                .expect("lock delete calls")
+                .push(rel_path.to_string());
+            self.inner.delete_file(cfg, rel_path)
+        }
+    }
+
+    let data_dir = temp_dir("webdav-delete-remote-reappear");
+    fs::create_dir_all(data_dir.join("notes")).expect("create notes dir");
+    let remote_url = "https://dav.example.com";
+    let remote_dir = "floral-notepaper";
+    let rel_path = "notes/reappeared.md";
+    let remote_bytes = b"remote-draft".to_vec();
+    let remote_digest = digest(&remote_bytes);
+
+    let mut remote_files = BTreeMap::new();
+    remote_files.insert(rel_path.to_string(), remote_digest.clone());
+    let manifest = SyncManifest {
+        version: 1,
+        updated_at: None,
+        files: remote_files.clone(),
+    };
+    let mut manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("serialize manifest");
+    manifest_bytes.push(b'\n');
+
+    let inner = InMemoryWebDavTransport::default();
+    {
+        let mut files = inner.files.lock().expect("lock files");
+        files.insert(format!("{remote_dir}/.sync-manifest.json"), manifest_bytes);
+        files.insert(format!("{remote_dir}/{rel_path}"), remote_bytes);
+    }
+    write_json_atomic(
+        &data_dir.join(".sync-webdav-manifest.json"),
+        &LocalBaselineManifest {
+            version: 1,
+            remote_url: remote_url.into(),
+            remote_dir: remote_dir.into(),
+            files: remote_files,
+            acknowledged_conflicts: BTreeMap::new(),
+        },
+    )
+    .expect("write local baseline");
+
+    let delete_calls = Arc::new(Mutex::new(Vec::new()));
+    let transport = ReappearTransport {
+        inner,
+        data_dir: data_dir.clone(),
+        reappear_rel_path: rel_path.into(),
+        delete_calls: Arc::clone(&delete_calls),
+    };
+    let cfg = WebDavConfig {
+        url: reqwest::Url::parse(remote_url).expect("valid url"),
+        raw_url: remote_url.into(),
+        username: String::new(),
+        password: None,
+        remote_dir: remote_dir.into(),
+    };
+
+    let summary =
+        sync_with_transport(&data_dir, &cfg, &transport).expect("sync with reappeared local file");
+    assert_eq!(summary.deleted_remote, 0);
+    assert!(
+        delete_calls.lock().expect("lock delete calls").is_empty(),
+        "remote delete must be skipped"
+    );
+    assert_eq!(
+        transport
+            .inner
+            .get_file(&cfg, rel_path)
+            .expect("read remote file"),
+        Some(b"remote-draft".to_vec())
+    );
+    assert_eq!(
+        fs::read_to_string(data_dir.join(rel_path)).expect("read reappeared local"),
+        "reappeared-local"
+    );
+
+    let _ = fs::remove_dir_all(data_dir);
 }

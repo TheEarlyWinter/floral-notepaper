@@ -1,7 +1,7 @@
 use super::config::{
     data_dir_from_notes_dir, has_isolated_env_override, MACOS_SHORTCUT_MIGRATION_MARKER,
 };
-use super::store::{count_words, preview};
+use super::store::{count_words, preview, publish_file_atomically_no_overwrite, PublishOutcome};
 use super::types::{AppConfig, AppError, MetadataFile, NoteMetadata};
 use super::NoteStore;
 use crate::json_io::write_json_atomic;
@@ -115,7 +115,7 @@ fn move_loose_note_file(src: &Path, dst: &Path) {
             return;
         }
     }
-    if fs::rename(src, dst).is_err() && fs::copy(src, dst).is_ok() {
+    if fs::rename(src, dst).is_err() && copy_file_no_overwrite(src, dst).is_ok() {
         let _ = fs::remove_file(src);
     }
 }
@@ -130,10 +130,25 @@ fn move_path(src: &Path, dst: &Path) -> Result<(), AppError> {
         fs::create_dir_all(parent)?;
     }
     if fs::rename(src, dst).is_err() {
-        fs::copy(src, dst)?;
+        copy_file_no_overwrite(src, dst)?;
         fs::remove_file(src)?;
     }
     Ok(())
+}
+
+/// 无覆盖复制单个文件：目标已存在（含大小写等价别名）时返回错误，绝不静默覆盖。
+pub(super) fn copy_file_no_overwrite(src: &Path, dst: &Path) -> Result<(), AppError> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = fs::read(src)?;
+    match publish_file_atomically_no_overwrite(dst, &bytes)? {
+        PublishOutcome::Published => Ok(()),
+        PublishOutcome::AlreadyExists => Err(AppError::new(
+            "dataMigration",
+            format!("目标已存在同名文件，拒绝覆盖: {}", dst.display()),
+        )),
+    }
 }
 
 pub(super) fn remap_path_prefix(path_str: &str, old_base: &Path, new_base: &Path) -> String {
@@ -255,7 +270,7 @@ pub(super) fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), AppError>
         if entry.file_type()?.is_dir() {
             copy_dir_recursive(&entry.path(), &target)?;
         } else {
-            fs::copy(entry.path(), &target)?;
+            copy_file_no_overwrite(&entry.path(), &target)?;
         }
     }
     Ok(())
@@ -319,9 +334,9 @@ impl NoteStore {
             write_json_atomic(&self.config_path(), &config)?;
             let marker = old_dir.join(MACOS_SHORTCUT_MIGRATION_MARKER);
             if marker.exists() {
-                let _ = fs::copy(
+                let _ = copy_file_no_overwrite(
                     &marker,
-                    self.config_dir.join(MACOS_SHORTCUT_MIGRATION_MARKER),
+                    &self.config_dir.join(MACOS_SHORTCUT_MIGRATION_MARKER),
                 );
             }
             return Ok(());

@@ -801,7 +801,8 @@ pub fn sync_repo(data_dir: &Path, cfg: &GitSyncConfig) -> Result<SyncExecutionSu
             }
         }
 
-        let staged_count = stage_syncable_changes(data_dir)?;
+        let staged_count =
+            crate::services::reminders::with_lock(|| stage_syncable_changes(data_dir))?;
         if staged_count > 0 {
             let msg = format!(
                 "chore(sync): floral notepaper sync {}",
@@ -865,12 +866,16 @@ pub fn sync_repo(data_dir: &Path, cfg: &GitSyncConfig) -> Result<SyncExecutionSu
                         ]
                     };
 
-                    let merge_out = run_git_raw(data_dir, &merge_args, "", None)?;
-                    if !merge_out.status.success() {
-                        resolve_merge_conflicts(data_dir, &mut summary)?;
-                    }
+                    // 合并会读写/检出 reminders.json：在已持 metadata 锁内层
+                    // 再持 REMINDER_LOCK（固定锁序 metadata → REMINDER），与本地提醒写入互斥。
                     let (pulled, deleted_local, rem_changed) =
-                        count_diff_changes(data_dir, before_sha, "HEAD")?;
+                        crate::services::reminders::with_lock(|| {
+                            let merge_out = run_git_raw(data_dir, &merge_args, "", None)?;
+                            if !merge_out.status.success() {
+                                resolve_merge_conflicts(data_dir, &mut summary)?;
+                            }
+                            count_diff_changes(data_dir, before_sha, "HEAD")
+                        })?;
                     summary.downloaded += pulled;
                     summary.deleted_local += deleted_local;
                     summary.reminders_changed |= rem_changed;
@@ -879,20 +884,26 @@ pub fn sync_repo(data_dir: &Path, cfg: &GitSyncConfig) -> Result<SyncExecutionSu
             } else {
                 // 本地尚无提交，直接基于 FETCH_HEAD 创建分支（本地检出需持锁）
                 let _lock = lock_metadata_mutation_for_dir(data_dir)?;
-                run_git_checked(
-                    data_dir,
-                    &["checkout", "-B", &cfg.branch, "FETCH_HEAD"],
-                    "",
-                    None,
-                    "检出远端笔记",
+                let (count, reminders_changed) = crate::services::reminders::with_lock(
+                    || -> Result<(usize, bool), AppError> {
+                        run_git_checked(
+                            data_dir,
+                            &["checkout", "-B", &cfg.branch, "FETCH_HEAD"],
+                            "",
+                            None,
+                            "检出远端笔记",
+                        )?;
+                        let files_out = run_git_raw(data_dir, &["ls-files", "-z"], "", None)?;
+                        let count = split_nul_paths(&files_out.stdout)
+                            .into_iter()
+                            .filter(|p| p != ".gitignore")
+                            .count();
+                        let reminders_changed = data_dir.join("reminders.json").is_file();
+                        Ok((count, reminders_changed))
+                    },
                 )?;
-                let files_out = run_git_raw(data_dir, &["ls-files", "-z"], "", None)?;
-                let count = split_nul_paths(&files_out.stdout)
-                    .into_iter()
-                    .filter(|p| p != ".gitignore")
-                    .count();
                 summary.downloaded += count;
-                summary.reminders_changed = data_dir.join("reminders.json").is_file();
+                summary.reminders_changed = reminders_changed;
                 summary.remote_changes_applied = true;
             }
         }
