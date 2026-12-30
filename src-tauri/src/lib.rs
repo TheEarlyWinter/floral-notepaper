@@ -455,7 +455,7 @@ fn cache_external_markdown_image(
     fs::create_dir_all(&cache_dir).map_err(|error| io_error(error.to_string()))?;
 
     let digest = Sha256::digest(&bytes);
-    let file_name = format!("{:x}.{}", digest, extension);
+    let file_name = format!("{}.{}", updater::hex_lower(digest.as_slice()), extension);
     let cached_path = cache_dir.join(file_name);
     if !cached_path.exists() {
         fs::write(&cached_path, bytes).map_err(|error| io_error(error.to_string()))?;
