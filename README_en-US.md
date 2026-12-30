@@ -24,8 +24,8 @@ Built on the [Achilng/floral-notepaper](https://github.com/Achilng/floral-notepa
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue?logo=typescript)
 ![Rust](https://img.shields.io/badge/Rust-1.96-orange?logo=rust)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?logo=windows)
-![Rust Tests](https://img.shields.io/badge/Rust_Tests-214_passed-green)
-![Frontend Tests](https://img.shields.io/badge/Frontend_Tests-523_passed-green)
+![Rust Tests](https://img.shields.io/badge/Rust_Tests-246_passed-green)
+![Frontend Tests](https://img.shields.io/badge/Frontend_Tests-693_passed-green)
 
 </div>
 
