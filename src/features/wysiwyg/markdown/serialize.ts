@@ -289,7 +289,7 @@ export function serializeNodeToMarkdown(node: ProseMirrorNodeJson): string {
     case "mathInline": {
       const a = node.attrs as unknown as MathInlineAttrs | undefined;
       if (a?.raw) return a.raw;
-      return `$${a?.latex ?? ""}$`;
+      return a?.display ? `$$${a?.latex ?? ""}$$` : `$${a?.latex ?? ""}$`;
     }
     case "hardBreak":
       return "  \n";
@@ -336,7 +336,7 @@ function serializeInlineChildren(children: ProseMirrorNodeJson[]): string {
     }
     if (node.type === "mathInline") {
       const a = node.attrs as unknown as MathInlineAttrs | undefined;
-      out += a?.raw ?? `$${a?.latex ?? ""}$`;
+      out += a?.raw ?? (a?.display ? `$$${a?.latex ?? ""}$$` : `$${a?.latex ?? ""}$`);
       i++;
       continue;
     }

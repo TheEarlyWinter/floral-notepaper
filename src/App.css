@@ -24,6 +24,7 @@
   --color-cloud: #ffffff;
   --color-shadow: rgba(26, 26, 24, 0.06);
   --color-shadow-deep: rgba(26, 26, 24, 0.12);
+  --color-danger: #c45c4a;
   --color-danger-bg: #fef2f2;
 
   --font-display:
@@ -349,6 +350,7 @@
   --color-cloud: #1a1917;
   --color-shadow: rgba(0, 0, 0, 0.3);
   --color-shadow-deep: rgba(0, 0, 0, 0.5);
+  --color-danger: #e87462;
   --color-danger-bg: rgba(220, 38, 38, 0.15);
 }
 
@@ -964,7 +966,7 @@ input::placeholder {
   white-space: nowrap;
 }
 .markdown-countdown-overdue {
-  color: var(--color-danger, var(--color-bamboo-light));
+  color: var(--color-danger);
 }
 
 /* ── GFM Alerts ── */

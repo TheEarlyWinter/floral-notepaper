@@ -298,7 +298,7 @@ function MathInlineView(props: NodeViewProps) {
   const { node, editor, getPos } = props;
   const attrs = node.attrs as unknown as MathInlineAttrs;
   const [editing, setEditing] = useState(false);
-  const html = renderMathHtml(attrs.latex, false);
+  const html = renderMathHtml(attrs.latex, Boolean(attrs.display));
   const isSelected = Boolean((props as { selected?: boolean }).selected);
   const isPlaceholder = attrs.latex === MATH_PLACEHOLDER_LATEX;
 
@@ -381,7 +381,7 @@ function MathInlineView(props: NodeViewProps) {
         tr.setNodeMarkup(pos, undefined, {
           ...attrs,
           latex,
-          raw: buildInlineRaw(latex),
+          raw: attrs.display ? `$$${latex}$$` : buildInlineRaw(latex),
         });
         return true;
       })

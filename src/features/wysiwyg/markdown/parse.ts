@@ -49,6 +49,78 @@ const md = new MarkdownIt({
   breaks: false,
 });
 
+// 在 markdown-it 的 escape 规则之前捕获行内 `$...$` 与段内 `$$...$$`，
+// 避免 LaTeX 里的 `\\`（矩阵/多行换行）、`\_`、`\{`、`\*` 被 CommonMark 转义规则吃掉反斜杠。
+md.inline.ruler.before("escape", "floral_math", (state, silent) => {
+  const pos = state.pos;
+  const max = state.posMax;
+  const src = state.src;
+  if (src.charCodeAt(pos) !== 0x24 /* '$' */) return false;
+
+  // 优先匹配段内 `$$...$$`（可跨软换行）
+  if (pos + 1 < max && src.charCodeAt(pos + 1) === 0x24) {
+    const close = src.indexOf("$$", pos + 2);
+    if (close !== -1 && close + 2 <= max && close > pos + 2) {
+      const latex = src.slice(pos + 2, close);
+      if (latex.trim() !== "") {
+        if (!silent) {
+          const token = state.push("floral_math_inline", "", 0);
+          token.content = latex;
+          token.meta = { display: true, raw: src.slice(pos, close + 2) };
+        }
+        state.pos = close + 2;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 行内单 `$...$`（与 scanMath / remark-math 同口径，含货币 `$5 和 $10` 防护）
+  const after = pos + 1 < max ? src[pos + 1] : undefined;
+  if (after === undefined || after === "$" || after === " " || after === "\t" || after === "\n") {
+    return false;
+  }
+
+  let j = pos + 1;
+  let found = -1;
+  while (j < max) {
+    const c = src[j];
+    if (c === "\\") {
+      j += 2;
+      continue;
+    }
+    if (c === "\n") break;
+    if (c === "$") {
+      found = j;
+      break;
+    }
+    j++;
+  }
+  if (found === -1) return false;
+
+  const before = src[found - 1];
+  const afterClose = found + 1 < max ? src[found + 1] : undefined;
+  const inner = src.slice(pos + 1, found);
+  const followedByDigit = afterClose !== undefined && /[0-9]/.test(afterClose);
+  const innerHasSpaceAndDigit = /^\d/.test(inner) && /\s/.test(inner);
+  if (
+    before === " " ||
+    before === "\t" ||
+    (followedByDigit && innerHasSpaceAndDigit) ||
+    inner.trim() === ""
+  ) {
+    return false;
+  }
+
+  if (!silent) {
+    const token = state.push("floral_math_inline", "", 0);
+    token.content = inner;
+    token.meta = { display: false, raw: src.slice(pos, found + 1) };
+  }
+  state.pos = found + 1;
+  return true;
+});
+
 /* ------------------------------------------------------------------ */
 /* 行级原文切块                                                        */
 /* ------------------------------------------------------------------ */
@@ -384,6 +456,23 @@ function inlineChildrenToNodes(children: Token[] | null): ProseMirrorNodeJson[] 
 
   for (const tok of children) {
     switch (tok.type) {
+      case "floral_math_inline": {
+        const meta = (tok.meta ?? {}) as { display?: boolean; raw?: string };
+        const display = Boolean(meta.display);
+        const raw = meta.raw ?? (display ? `$$${tok.content}$$` : `$${tok.content}$`);
+        const attrs = display
+          ? ({ latex: tok.content, raw, display: true } as unknown as Record<string, unknown>)
+          : ({
+              latex: tok.content,
+              raw,
+              display: false,
+            } satisfies MathInlineAttrs as unknown as Record<string, unknown>);
+        out.push({
+          type: "mathInline",
+          attrs,
+        });
+        break;
+      }
       case "text": {
         for (const n of splitInlineText(tok.content)) {
           out.push(n.type === "text" ? withMarks(n) : n);

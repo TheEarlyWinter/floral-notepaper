@@ -687,3 +687,38 @@ describe("盲审回归：混合 LF/CRLF 逐块保留真实行尾", () => {
     expect(out).toContain("二。\r\n\r\n三。");
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* 10. 真机 CUA 回归：段内 $$...$$ 与行内 $...$ 保留 LaTeX 反斜杠       */
+/* ------------------------------------------------------------------ */
+
+describe("真机 CUA 回归：段内公式不被 markdown-it 转义规则吃掉反斜杠", () => {
+  it("段内 $$a = b + c \\\\ d = e$$ 保留双反斜杠，编辑同段其它文字后往返不丢", () => {
+    const md = "行内公式：$E=mc^2$ 与矩阵换行：\n$$a = b + c \\\\ d = e$$\n";
+    const parsed = parseMarkdown(md);
+    const para = parsed.doc.content[0];
+    const mathNodes = (para.content ?? []).filter((n) => n.type === "mathInline");
+    expect(mathNodes).toHaveLength(2);
+    expect(mathNodes[0].attrs?.latex).toBe("E=mc^2");
+    expect(mathNodes[1].attrs?.latex).toBe("a = b + c \\\\ d = e");
+    expect(mathNodes[1].attrs?.display).toBe(true);
+    expect(mathNodes[1].attrs?.raw).toBe("$$a = b + c \\\\ d = e$$");
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+
+    // 修改同段前缀文字触发结构化重写，公式的双反斜杠仍原样保留
+    const edited = JSON.parse(JSON.stringify(parsed.doc));
+    edited.content[0].content[0].text = "修改后：";
+    const out = serializeMarkdown(edited, { prevBlocks: parsed.blocks });
+    expect(out).toContain("$$a = b + c \\\\ d = e$$");
+  });
+
+  it("行内 $a\\_b + \\{x\\} \\* y$ 与 $a \\\\ b$ 保留所有反斜杠，且 \\$5 不误判为公式", () => {
+    const md = "符号 $a\\_b + \\{x\\} \\* y$、换行 $a \\\\ b$，以及转义 \\$5 和 \\$10。\n";
+    const parsed = parseMarkdown(md);
+    const mathNodes = (parsed.doc.content[0].content ?? []).filter((n) => n.type === "mathInline");
+    expect(mathNodes).toHaveLength(2);
+    expect(mathNodes[0].attrs?.latex).toBe("a\\_b + \\{x\\} \\* y");
+    expect(mathNodes[1].attrs?.latex).toBe("a \\\\ b");
+    expect(serializeMarkdown(parsed.doc)).toBe(md);
+  });
+});
