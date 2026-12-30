@@ -98,7 +98,7 @@ impl NoteStore {
         self.ensure_storage()?;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();
-        let file_name = self.file_name_for(&id, &request.title);
+        let file_name = file_name_for(&id, &request.title, &request.content);
         let word_count = count_words(&request.content);
         let category = request.category.clone();
         let note_path = self.note_path_in_category(&file_name, &category)?;
@@ -161,7 +161,16 @@ impl NoteStore {
 
         let old_file_name = note.file_name.clone();
         let old_category = note.category.clone();
-        let new_file_name = self.file_name_for(id, &request.title);
+        let untitled = request.title.trim().is_empty();
+        // 无标题笔记只在新建时、或文件名仍是裸 `{id}.md` 且正文首次出现有效首行时
+        // 自动取名。后续继续编辑首行保持现有文件名，避免 WebDAV/Git 同步高频 rename。
+        let auto_name_from_bare = untitled && old_file_name == format!("{id}.md");
+        let new_file_name = if untitled && !auto_name_from_bare {
+            old_file_name.clone()
+        } else {
+            file_name_for(id, &request.title, &request.content)
+        };
+        let auto_renamed_from_bare = auto_name_from_bare && new_file_name != old_file_name;
         let new_category = request.category.clone();
         let now = Utc::now();
         let word_count = count_words(&request.content);
@@ -220,7 +229,15 @@ impl NoteStore {
             && old_path.exists()
             && old_path != new_path
         {
-            if let Err(error) = trash::delete(&old_path) {
+            if auto_renamed_from_bare {
+                // 自动命名替换的是同一篇笔记的旧裸文件名，直接删除，避免塞满回收站
+                if let Err(error) = fs::remove_file(&old_path) {
+                    eprintln!(
+                        "[花笺] 自动命名后未能清理旧笔记文件 {}: {error}",
+                        old_path.display()
+                    );
+                }
+            } else if let Err(error) = trash::delete(&old_path) {
                 eprintln!(
                     "[花笺] 新笔记已保存，但旧文件未能移入回收站 {}: {error}",
                     old_path.display()
@@ -880,8 +897,75 @@ impl NoteStore {
             }
             mark_data_dir_reconciled(&self.data_dir);
         }
+        if metadata.notes.iter().any(has_bare_file_name) {
+            // 整理失败不影响使用笔记，下次调用会再试
+            if let Err(error) = self.name_untitled_notes() {
+                eprintln!("[花笺] 自动命名旧的无标题笔记失败: {error}");
+            }
+        }
         // 注意：不在每次 IPC 都调 ensure_fts_current（全库读 .md 算指纹代价高）；
         // 索引新鲜度由 mutation 路径增量更新 + 搜索前 ensure 保证
+        Ok(())
+    }
+
+    // 给自动取名之前留下的纯 ID 笔记补上文件名，取法与保存时一致。
+    // 先写新文件，再保存索引并更新 FTS，最后才删旧文件：任何一步中断，索引指向的
+    // 文件都在，下次调用会接着做完。
+    fn name_untitled_notes(&self) -> Result<(), AppError> {
+        let mut metadata = self.load_metadata()?;
+        let mut replaced = Vec::new();
+        let mut migrated_notes = Vec::new();
+        for note in &mut metadata.notes {
+            if !has_bare_file_name(note) {
+                continue;
+            }
+            let old_path = self.note_path_in_category(&note.file_name, &note.category)?;
+            let Ok(content) = fs::read_to_string(&old_path) else {
+                continue;
+            };
+            let new_file_name = file_name_for(&note.id, &note.title, &content);
+            if new_file_name == note.file_name {
+                continue;
+            }
+            let new_path = self.note_path_in_category(&new_file_name, &note.category)?;
+            if let Some(parent) = new_path.parent() {
+                if fs::create_dir_all(parent).is_err() {
+                    continue;
+                }
+            }
+            // 目标文件可能来自上次中断的迁移，覆盖写入即可续迁；若是同名目录会失败并跳过
+            if fs::write(&new_path, &content).is_err() {
+                continue;
+            }
+            note.file_name = new_file_name;
+            migrated_notes.push(Note {
+                id: note.id.clone(),
+                title: note.title.clone(),
+                file_name: note.file_name.clone(),
+                category: note.category.clone(),
+                created_at: note.created_at,
+                updated_at: note.updated_at,
+                word_count: note.word_count,
+                content,
+                tags: note.tags.clone(),
+                pinned: note.pinned,
+            });
+            replaced.push(old_path);
+        }
+        if replaced.is_empty() {
+            return Ok(());
+        }
+        self.save_metadata(&metadata)?;
+        let upserts = migrated_notes.iter().collect::<Vec<_>>();
+        self.update_fts_after_mutation(&metadata, &upserts, &[]);
+        for old_path in replaced {
+            if let Err(error) = fs::remove_file(&old_path) {
+                eprintln!(
+                    "[花笺] 自动命名旧笔记后未能清理旧文件 {}: {error}",
+                    old_path.display()
+                );
+            }
+        }
         Ok(())
     }
 
@@ -911,15 +995,6 @@ impl NoteStore {
             .into_iter()
             .find(|note| note.id == id)
             .ok_or_else(|| AppError::note_not_found(id))
-    }
-
-    fn file_name_for(&self, id: &str, title: &str) -> String {
-        let safe_title = safe_file_stem(title);
-        if safe_title.is_empty() {
-            format!("{id}.md")
-        } else {
-            format!("{id}_{safe_title}.md")
-        }
     }
 
     /// 从权威 JSON/Markdown 读取元数据。SQLite 只是派生索引，绝不反向覆盖这里。
@@ -1162,6 +1237,197 @@ fn safe_file_stem(title: &str) -> String {
     }
 
     stem.trim_matches('_').to_string()
+}
+
+/// 文件名固定以 ID 开头：同名笔记不会互相覆盖，按 ID 找笔记的引用也不会断。
+/// 没填标题的笔记用正文第一行代替标题，在文件管理器里也认得出是哪篇。
+pub(super) fn file_name_for(id: &str, title: &str, content: &str) -> String {
+    let safe_title = if title.trim().is_empty() {
+        safe_file_stem(&title_from_content(content))
+    } else {
+        safe_file_stem(title)
+    };
+    if safe_title.is_empty() {
+        format!("{id}.md")
+    } else {
+        format!("{id}_{safe_title}.md")
+    }
+}
+
+/// 自动取名之前留下的笔记：没有标题，文件名只有 ID。
+fn has_bare_file_name(note: &NoteMetadata) -> bool {
+    note.title.trim().is_empty() && note.file_name == format!("{}.md", note.id)
+}
+
+/// 标题为空的笔记用正文第一行当文件名，这里把那一行还原成纯文字。
+/// 只剩标记、找不出任何文字时（空正文、分隔线、front matter）返回空串。
+pub(super) fn title_from_content(content: &str) -> String {
+    let Some(line) = content
+        .lines()
+        .map(|line| line.trim().trim_start_matches('\u{feff}').trim())
+        .find(|line| !line.is_empty())
+    else {
+        return String::new();
+    };
+
+    let text = strip_inline_marks(&strip_block_prefixes(line));
+    let text = text.trim();
+    // 剥完只剩标点，说明这一行是分隔线之类的纯标记，没有可用的文字
+    if is_punctuation_only(text) {
+        String::new()
+    } else {
+        text.to_string()
+    }
+}
+
+fn is_punctuation_only(text: &str) -> bool {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace())
+        .all(is_punctuation_char)
+}
+
+fn is_punctuation_char(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '\u{2010}'..='\u{2027}'
+                | '\u{2030}'..='\u{205E}'
+                | '\u{3001}'..='\u{3003}'
+                | '\u{3008}'..='\u{3011}'
+                | '\u{3014}'..='\u{301F}'
+                | '\u{FF01}'..='\u{FF0F}'
+                | '\u{FF1A}'..='\u{FF20}'
+                | '\u{FF3B}'..='\u{FF40}'
+                | '\u{FF5B}'..='\u{FF65}'
+                | '\u{FE10}'..='\u{FE19}'
+                | '\u{FE30}'..='\u{FE4F}'
+                | '\u{FE50}'..='\u{FE6B}'
+        )
+}
+
+/// 去掉行首的标题、引用、列表、任务勾选框前缀，层层嵌套也逐层去掉。
+fn strip_block_prefixes(line: &str) -> String {
+    let mut text = line;
+    loop {
+        let is_heading = text.starts_with('#');
+        let Some(stripped) = strip_heading(text)
+            .or_else(|| strip_task_checkbox(text))
+            .or_else(|| strip_list_marker(text))
+            .or_else(|| text.strip_prefix('>').map(str::trim_start))
+        else {
+            break;
+        };
+        text = stripped;
+        if is_heading {
+            // 闭合井号要跟在空白后面才算，`# C#` 不受影响
+            if let Some((head, tail)) = text.rsplit_once(' ') {
+                if !tail.is_empty() && tail.chars().all(|ch| ch == '#') {
+                    text = head;
+                }
+            }
+        }
+    }
+    text.to_string()
+}
+
+fn strip_heading(text: &str) -> Option<&str> {
+    let hashes = text.chars().take_while(|ch| *ch == '#').count();
+    if !(1..=6).contains(&hashes) || !text[hashes..].starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(text[hashes..].trim_start())
+}
+
+fn strip_task_checkbox(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let is_checkbox = bytes.len() >= 3
+        && bytes[0] == b'['
+        && matches!(bytes[1], b' ' | b'x' | b'X')
+        && bytes[2] == b']'
+        && (bytes.len() == 3 || text[3..].starts_with(char::is_whitespace));
+    is_checkbox.then(|| text[3..].trim_start())
+}
+
+fn strip_list_marker(text: &str) -> Option<&str> {
+    let marker_len = match text.chars().next() {
+        Some('-' | '*' | '+') => 1,
+        Some(_) => {
+            let digits = text.chars().take_while(char::is_ascii_digit).count();
+            if !(1..=9).contains(&digits) || !text[digits..].starts_with(['.', ')']) {
+                return None;
+            }
+            digits + 1
+        }
+        None => return None,
+    };
+    let rest = &text[marker_len..];
+    rest.starts_with(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
+/// 去掉加粗、斜体、删除线、代码、HTML 标签这些行内标记，链接和图片只留文字。
+/// 下划线保留：`CORPORATION_CREDIT_CODE` 这样的标识符不能被拆开。
+fn strip_inline_marks(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('<') {
+            if let Some(end) = after.find('>') {
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        let Some((link_text, after_link)) = strip_link(rest) else {
+            let consumed = match rest.chars().next() {
+                Some('*' | '`') => 1,
+                Some('~') if rest.starts_with("~~") => 2,
+                Some('~') => {
+                    output.push('~');
+                    1
+                }
+                Some(ch) => {
+                    output.push(ch);
+                    ch.len_utf8()
+                }
+                None => break,
+            };
+            rest = &rest[consumed..];
+            continue;
+        };
+        output.push_str(link_text);
+        rest = after_link;
+    }
+    output
+}
+
+/// `[文字](链接)` 和 `![说明](图片)`：配对完整才算，返回方括号里的文字和剩余部分。
+fn strip_link(rest: &str) -> Option<(&str, &str)> {
+    let open_len = if rest.starts_with("![") {
+        2
+    } else if rest.starts_with('[') {
+        1
+    } else {
+        return None;
+    };
+    let mut depth = 1;
+    let mut close_at = None;
+    for (offset, ch) in rest[open_len..].char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    close_at = Some(open_len + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close_at = close_at?;
+    let url = rest[close_at + 1..].strip_prefix('(')?;
+    let url_len = url.find(')')?;
+    Some((&rest[open_len..close_at], &url[url_len + 1..]))
 }
 
 fn image_payload_matches_extension(data: &[u8], extension: &str) -> bool {

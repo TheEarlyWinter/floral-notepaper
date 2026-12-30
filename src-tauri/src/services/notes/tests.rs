@@ -1,9 +1,12 @@
 use super::{
     config::{default_close_tab_shortcut, default_command_palette_shortcut, resolve_data_dir},
     migration::{invalidate_data_dir_reconciliation, known_data_migration_candidates_for},
-    AppConfig, MergeNotesRequest, NoteStore, NoteTemplate, SaveNoteRequest,
+    store::title_from_content,
+    AppConfig, MergeNotesRequest, MetadataFile, NoteMetadata, NoteStore, NoteTemplate,
+    SaveNoteRequest,
 };
 use crate::json_io::write_json_atomic;
+use chrono::Utc;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -29,6 +32,32 @@ fn test_store(name: &str) -> NoteStore {
     write_json_atomic(&store.config_path(), &store.default_config())
         .expect("write isolated test config");
     store
+}
+
+fn save_request(title: &str, content: &str) -> SaveNoteRequest {
+    SaveNoteRequest {
+        title: title.into(),
+        content: content.into(),
+        category: String::new(),
+        tags: Vec::new(),
+        pinned: false,
+    }
+}
+
+// 自动取名之前留下的笔记：没有标题，文件名只有 ID
+fn bare_id_note(id: &str, category: &str) -> NoteMetadata {
+    NoteMetadata {
+        id: id.into(),
+        title: String::new(),
+        file_name: format!("{id}.md"),
+        category: category.into(),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        word_count: 0,
+        preview: String::new(),
+        tags: Vec::new(),
+        pinned: false,
+    }
 }
 
 #[test]
@@ -78,7 +107,8 @@ fn creates_updates_reads_and_deletes_markdown_notes() {
     assert_eq!(updated.tags, ["archive"]);
     assert!(!updated.pinned);
     assert_eq!(updated.content, "# 新标题\nsecond line");
-    assert_ne!(updated.file_name, created.file_name);
+    // 已取名的无标题笔记继续编辑首行不自动改名，避免同步产生高频 rename
+    assert_eq!(updated.file_name, created.file_name);
 
     store.delete_note(&created.id).expect("delete note");
     assert!(store.read_note(&created.id).is_err());
@@ -1369,4 +1399,473 @@ fn normalizes_invalid_or_empty_view_mode_to_wysiwyg() {
     assert_eq!(saved.default_view_mode, "edit");
     let reloaded = store.load_config().expect("reload legal edit mode");
     assert_eq!(reloaded.default_view_mode, "edit");
+}
+
+#[test]
+fn title_from_content_keeps_only_the_words_of_the_first_line() {
+    let cases = [
+        ("# 会议纪要\n正文", "会议纪要"),
+        ("## 二级标题", "二级标题"),
+        ("\n\n  隔了两行才出现\n后续", "隔了两行才出现"),
+        ("\u{feff}# 带 BOM 的标题", "带 BOM 的标题"),
+        (" > 引用里的标题", "引用里的标题"),
+        ("- 列表项", "列表项"),
+        ("* 星号列表", "星号列表"),
+        ("1. 有序列表", "有序列表"),
+        ("2) 括号列表", "括号列表"),
+        ("- [x] 已完成的任务", "已完成的任务"),
+        ("- [ ]", ""),
+        ("> - **嵌套** 标记", "嵌套 标记"),
+        ("**加粗标题**", "加粗标题"),
+        ("*斜体标题*", "斜体标题"),
+        ("行内 `code` 标题", "行内 code 标题"),
+        ("~~作废~~ 的标题", "作废 的标题"),
+        ("[花笺](https://example.com) 链接", "花笺 链接"),
+        ("![图片说明](a.png)", "图片说明"),
+        ("<!-- 网页注释 -->", ""),
+        ("<span>行内</span> 标签", "行内 标签"),
+        ("# 标题 ##", "标题"),
+        ("# C#", "C#"),
+        ("# 😀", "😀"),
+        ("- - -", ""),
+        ("CORPORATION_CREDIT_CODE 表", "CORPORATION_CREDIT_CODE 表"),
+        ("__init__ 方法", "__init__ 方法"),
+        ("", ""),
+        ("   \n \n", ""),
+        ("---\ntitle: x\n---\n正文", ""),
+        ("---", ""),
+        ("# !!!", ""),
+        ("！！！", ""),
+        ("。", ""),
+    ];
+
+    for (content, expected) in cases {
+        assert_eq!(
+            title_from_content(content),
+            expected,
+            "content: {content:?}"
+        );
+    }
+}
+
+#[test]
+fn untitled_note_is_named_after_its_first_line() {
+    let store = test_store("untitled-first-line");
+    let note = store
+        .create_note(save_request("", "买菜清单\n- 土豆"))
+        .expect("create note");
+
+    assert_eq!(note.file_name, format!("{}_买菜清单.md", note.id));
+    assert!(store.notes_dir().join(&note.file_name).exists());
+}
+
+#[test]
+fn untitled_note_does_not_follow_its_first_line_on_later_saves() {
+    let store = test_store("untitled-stable-name");
+    let note = store
+        .create_note(save_request("", "初稿\n正文"))
+        .expect("create note");
+    let initial_file_name = format!("{}_初稿.md", note.id);
+    let initial_path = store.notes_dir().join(&initial_file_name);
+    assert_eq!(note.file_name, initial_file_name);
+
+    let saved = store
+        .update_note(&note.id, save_request("", "改名后的第一行\n正文"))
+        .expect("update note");
+
+    assert_eq!(saved.file_name, initial_file_name);
+    assert!(initial_path.exists());
+    assert!(!store
+        .notes_dir()
+        .join(format!("{}_改名后的第一行.md", note.id))
+        .exists());
+    let listed = store.list_notes().expect("list notes");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file_name, initial_file_name);
+    assert_eq!(listed[0].title, "");
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").content,
+        "改名后的第一行\n正文"
+    );
+    // 自动命名不绕过本地历史版本快照
+    assert_eq!(
+        store.list_note_versions(&note.id).expect("versions").len(),
+        1
+    );
+}
+
+#[test]
+fn bare_untitled_note_is_named_once_when_first_usable_line_appears() {
+    let store = test_store("bare-untitled-first-line");
+    let note = store
+        .create_note(save_request("", "---\n正文"))
+        .expect("create note");
+    let bare_file_name = format!("{}.md", note.id);
+    assert_eq!(note.file_name, bare_file_name);
+    let bare_path = store.notes_dir().join(&bare_file_name);
+
+    let saved = store
+        .update_note(&note.id, save_request("", "# 真正的第一行\n正文"))
+        .expect("first usable line");
+    let named_file_name = format!("{}_真正的第一行.md", note.id);
+    assert_eq!(saved.file_name, named_file_name);
+    assert!(!bare_path.exists());
+    assert!(store.notes_dir().join(&named_file_name).exists());
+    assert_eq!(
+        store.list_note_versions(&note.id).expect("versions").len(),
+        1
+    );
+
+    let again = store
+        .update_note(&note.id, save_request("", "后来改的第一行\n正文"))
+        .expect("later edit");
+    assert_eq!(again.file_name, named_file_name);
+    assert!(store.notes_dir().join(&named_file_name).exists());
+    let listed = store.list_notes().expect("list notes");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file_name, named_file_name);
+    assert_eq!(
+        fs::read_dir(store.notes_dir()).expect("notes dir").count(),
+        1
+    );
+}
+
+#[test]
+fn titled_note_keeps_its_title_file_name() {
+    let store = test_store("titled-keeps-file-name");
+    let note = store
+        .create_note(save_request("固定标题", "第一行正文"))
+        .expect("create note");
+
+    let saved = store
+        .update_note(&note.id, save_request("固定标题", "换掉的第一行"))
+        .expect("update note");
+
+    assert_eq!(saved.file_name, format!("{}_固定标题.md", note.id));
+}
+
+#[test]
+fn explicit_title_change_still_renames_note() {
+    let store = test_store("explicit-title-rename");
+    let note = store
+        .create_note(save_request("旧标题", "正文"))
+        .expect("create note");
+    let old_path = store.notes_dir().join(&note.file_name);
+
+    let saved = store
+        .update_note(&note.id, save_request("新标题", "正文"))
+        .expect("update note");
+
+    assert_eq!(saved.file_name, format!("{}_新标题.md", note.id));
+    assert!(!old_path.exists());
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").file_name,
+        saved.file_name
+    );
+}
+
+#[test]
+fn blank_title_counts_as_untitled() {
+    let store = test_store("blank-title");
+    let note = store
+        .create_note(save_request("   ", "标题是空格"))
+        .expect("create note");
+
+    assert_eq!(note.file_name, format!("{}_标题是空格.md", note.id));
+}
+
+#[test]
+fn note_without_usable_text_keeps_bare_id_file_name() {
+    let store = test_store("no-usable-text");
+
+    for content in ["", "---\ntitle: x\n---\n正文", "# !!!"] {
+        let note = store
+            .create_note(save_request("", content))
+            .expect("create note");
+        assert_eq!(
+            note.file_name,
+            format!("{}.md", note.id),
+            "content: {content:?}"
+        );
+    }
+}
+
+#[test]
+fn inferred_file_name_stays_short_and_writable() {
+    let store = test_store("inferred-name-limits");
+
+    let long = store
+        .create_note(save_request("", &format!("# {}", "长".repeat(500))))
+        .expect("create note");
+    let emoji = store
+        .create_note(save_request("", &format!("# {}", "😀".repeat(60))))
+        .expect("create note");
+    let unsafe_chars = store
+        .create_note(save_request("", "a:b *c*? \"d\""))
+        .expect("create note");
+
+    for note in [&long, &emoji] {
+        let stem = note
+            .file_name
+            .strip_prefix(note.id.as_str())
+            .expect("file name starts with id")
+            .trim_start_matches('_')
+            .trim_end_matches(".md");
+        assert_eq!(stem.chars().count(), 48, "note: {}", note.id);
+    }
+    assert_eq!(
+        unsafe_chars.file_name,
+        format!("{}_a_b_c_d.md", unsafe_chars.id)
+    );
+    for note in [&long, &emoji, &unsafe_chars] {
+        assert!(store.notes_dir().join(&note.file_name).exists());
+        assert!(store.read_note(&note.id).is_ok());
+    }
+}
+
+#[test]
+fn notes_sharing_a_first_line_do_not_overwrite_each_other() {
+    let store = test_store("same-first-line");
+    let first = store
+        .create_note(save_request("", "同一个开头\n第一篇"))
+        .expect("create first");
+    let second = store
+        .create_note(save_request("", "同一个开头\n第二篇"))
+        .expect("create second");
+
+    assert_ne!(first.file_name, second.file_name);
+    assert_eq!(
+        store.read_note(&first.id).expect("read first").content,
+        "同一个开头\n第一篇"
+    );
+    assert_eq!(
+        store.read_note(&second.id).expect("read second").content,
+        "同一个开头\n第二篇"
+    );
+}
+
+#[test]
+fn bare_id_notes_are_renamed_from_their_first_line() {
+    let store = test_store("rename-bare-id-notes");
+    let bare = bare_id_note("11111111-1111-4111-8111-111111111111", "");
+    let filed = bare_id_note("22222222-2222-4222-8222-222222222222", "工作");
+    let titled = NoteMetadata {
+        title: "固定标题".into(),
+        file_name: "33333333-3333-4333-8333-333333333333_固定标题.md".into(),
+        ..bare_id_note("33333333-3333-4333-8333-333333333333", "")
+    };
+    // 有标题的笔记哪怕文件名只有 ID，也不跟着正文改名
+    let titled_bare = NoteMetadata {
+        title: "手填的标题".into(),
+        ..bare_id_note("99999999-9999-4999-8999-999999999999", "")
+    };
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![
+                bare.clone(),
+                filed.clone(),
+                titled.clone(),
+                titled_bare.clone(),
+            ],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::create_dir_all(store.notes_dir().join("工作")).expect("create category dir");
+    fs::write(
+        store.notes_dir().join(&bare.file_name),
+        "旧笔记的第一行\n正文",
+    )
+    .expect("write bare");
+    fs::write(
+        store.notes_dir().join("工作").join(&filed.file_name),
+        "分类里的第一行",
+    )
+    .expect("write filed");
+    fs::write(
+        store.notes_dir().join(&titled.file_name),
+        "不该被改的第一行",
+    )
+    .expect("write titled");
+    fs::write(
+        store.notes_dir().join(&titled_bare.file_name),
+        "不该被改的第一行",
+    )
+    .expect("write titled bare");
+
+    let listed = store.list_notes().expect("list notes");
+
+    let by_id = |id: &str| listed.iter().find(|note| note.id == id).expect("listed");
+    assert_eq!(
+        by_id(&bare.id).file_name,
+        "11111111-1111-4111-8111-111111111111_旧笔记的第一行.md"
+    );
+    assert_eq!(
+        by_id(&filed.id).file_name,
+        "22222222-2222-4222-8222-222222222222_分类里的第一行.md"
+    );
+    assert_eq!(by_id(&titled.id).file_name, titled.file_name);
+    assert_eq!(
+        by_id(&titled_bare.id).file_name,
+        "99999999-9999-4999-8999-999999999999.md"
+    );
+    assert!(!store.notes_dir().join(&bare.file_name).exists());
+    assert!(!store
+        .notes_dir()
+        .join("工作")
+        .join(&filed.file_name)
+        .exists());
+    assert!(store.notes_dir().join(&titled.file_name).exists());
+    assert_eq!(
+        store.read_note(&bare.id).expect("read bare").content,
+        "旧笔记的第一行\n正文"
+    );
+    assert_eq!(
+        store.read_note(&filed.id).expect("read filed").category,
+        "工作"
+    );
+    let results = store
+        .search_content("旧笔记")
+        .expect("search migrated notes");
+    assert!(results.iter().any(|result| result.note_id == bare.id));
+}
+
+#[test]
+fn renaming_bare_id_notes_happens_once() {
+    let store = test_store("rename-bare-id-happens-once");
+    let note = bare_id_note("44444444-4444-4444-8444-444444444444", "");
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![note.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(store.notes_dir().join(&note.file_name), "旧笔记的第一行").expect("write note");
+
+    let first = store.list_notes().expect("first list");
+    let second = store.list_notes().expect("second list");
+
+    assert_eq!(
+        first[0].file_name,
+        "44444444-4444-4444-8444-444444444444_旧笔记的第一行.md"
+    );
+    assert_eq!(second[0].file_name, first[0].file_name);
+    assert_eq!(
+        fs::read_dir(store.notes_dir()).expect("read dir").count(),
+        1
+    );
+}
+
+#[test]
+fn interrupted_bare_id_rename_resumes_safely() {
+    let store = test_store("bare-id-rename-resume");
+    let note = bare_id_note("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "");
+    let target_name = format!("{}_中断后的第一行.md", note.id);
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![note.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(
+        store.notes_dir().join(&note.file_name),
+        "中断后的第一行\n正文",
+    )
+    .expect("write bare");
+    // 模拟上次迁移已写入新文件，但 metadata 还没提交就中断
+    fs::write(store.notes_dir().join(&target_name), "上次留下的旧副本").expect("write leftover");
+
+    let listed = store.list_notes().expect("resume rename");
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file_name, target_name);
+    assert!(!store.notes_dir().join(&note.file_name).exists());
+    assert_eq!(
+        fs::read_to_string(store.notes_dir().join(&target_name)).expect("read migrated file"),
+        "中断后的第一行\n正文"
+    );
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").content,
+        "中断后的第一行\n正文"
+    );
+}
+
+#[test]
+fn bare_id_note_without_usable_text_is_left_alone() {
+    let store = test_store("bare-id-no-text");
+    let empty = bare_id_note("55555555-5555-4555-8555-555555555555", "");
+    let rule = bare_id_note("66666666-6666-4666-8666-666666666666", "");
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![empty.clone(), rule.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(store.notes_dir().join(&empty.file_name), "").expect("write empty note");
+    fs::write(store.notes_dir().join(&rule.file_name), "---").expect("write rule note");
+
+    let listed = store.list_notes().expect("list notes");
+
+    assert_eq!(listed.len(), 2);
+    for note in &listed {
+        assert_eq!(note.file_name, format!("{}.md", note.id));
+        assert!(store.read_note(&note.id).is_ok(), "note: {}", note.id);
+    }
+}
+
+#[test]
+fn bare_id_note_whose_file_is_missing_is_skipped() {
+    let store = test_store("bare-id-file-missing");
+    let note = bare_id_note("77777777-7777-4777-8777-777777777777", "");
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![note.clone()],
+        },
+    )
+    .expect("write metadata");
+
+    let listed = store.list_notes().expect("list notes");
+
+    assert!(listed.is_empty());
+}
+
+#[test]
+fn bare_id_note_that_cannot_be_renamed_keeps_its_file() {
+    let store = test_store("bare-id-rename-blocked");
+    let note = bare_id_note("88888888-8888-4888-8888-888888888888", "");
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![note.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(store.notes_dir().join(&note.file_name), "第一行").expect("write note");
+    fs::create_dir_all(
+        store
+            .notes_dir()
+            .join("88888888-8888-4888-8888-888888888888_第一行.md"),
+    )
+    .expect("block target name");
+
+    let listed = store.list_notes().expect("list notes");
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].file_name,
+        "88888888-8888-4888-8888-888888888888.md"
+    );
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").content,
+        "第一行"
+    );
 }
