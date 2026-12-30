@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { createNote, getErrorMessage, getNote, listNotes, updateNote } from "../features/notes/api";
 import { useExternalSync } from "../features/notes/useExternalSync";
+import { handleListEnterKeyDown } from "../features/mainWindow/listContinuation";
 import { useImagePaste } from "../features/images/useImagePaste";
 import { useImageBaseDir } from "../features/images/useImageBaseDir";
 import { reportInstallPreparation } from "../features/update/api";
@@ -1066,6 +1067,14 @@ export function NotePad({
                   onDragOver={imageDragOverHandler}
                   onKeyDown={(event) => {
                     if (wikiCompletion.handleKeyDown(event)) {
+                      return;
+                    }
+                    if (
+                      handleListEnterKeyDown(event, contentRef.current, (next) => {
+                        setContent(next);
+                        setStatus("dirty");
+                      })
+                    ) {
                       return;
                     }
                     if (event.key === "ArrowUp") {

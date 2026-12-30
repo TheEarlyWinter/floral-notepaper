@@ -28,6 +28,7 @@ import type { ExternalFile, NoteMetadata } from "../notes/types";
 import { findWikiLinkAtOffset } from "../notes/wikiLinks";
 import type { ViewMode } from "../settings/types";
 import { applyFormat, type ToolbarButtonConfig } from "./editorFormatting";
+import { handleListEnterKeyDown } from "./listContinuation";
 import { FindReplaceBar, OutlinePanel } from "./lazyPanels";
 import { WysiwygEditor, type WysiwygEditorHandleWithImage } from "../wysiwyg/WysiwygEditor";
 import { WysiwygErrorBoundary } from "./WysiwygErrorBoundary";
@@ -450,8 +451,9 @@ export function EditorPane({
                 >
                   {toolbarButtons.map((button) => (
                     <button
-                      key={button.label}
+                      key={button.action}
                       title={button.title}
+                      aria-label={button.title}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         if (contentRef.current) {
@@ -510,6 +512,8 @@ export function EditorPane({
                       }}
                       onKeyDown={(event) => {
                         wikiCompletion.handleKeyDown(event);
+                        if (event.defaultPrevented) return;
+                        handleListEnterKeyDown(event, contentRef.current, onContentChange);
                       }}
                       onKeyUp={(event) => wikiCompletion.syncCursorFromElement(event.currentTarget)}
                       onClick={(event) => {

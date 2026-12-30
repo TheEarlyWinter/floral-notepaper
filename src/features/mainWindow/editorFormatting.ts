@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import { applyTaskListFormat } from "./listContinuation";
 
 export type FormatAction =
   | "bold"
@@ -7,6 +8,7 @@ export type FormatAction =
   | "hr"
   | "ul"
   | "ol"
+  | "task"
   | "code"
   | "quote"
   | "inlineMath"
@@ -126,6 +128,11 @@ export function applyFormat(
       }
       break;
     }
+    case "task": {
+      const fallback = translate("main.formatSample.taskItem", { defaultValue: "待办事项" });
+      ({ result, cursorStart, cursorEnd } = applyTaskListFormat(value, start, end, fallback));
+      break;
+    }
     case "code": {
       if (selected.includes("\n")) {
         const wrapped = "```\n" + selected + "\n```";
@@ -236,6 +243,12 @@ export function getToolbarButtons(t: TFunction): ToolbarButtonConfig[] {
       title: t("main.toolbar.ol", { defaultValue: "有序列表" }),
       style: "font-mono text-[9px]",
       action: "ol",
+    },
+    {
+      label: "☑",
+      title: t("main.toolbar.task", { defaultValue: "任务列表" }),
+      style: "",
+      action: "task",
     },
     {
       label: "<>",
