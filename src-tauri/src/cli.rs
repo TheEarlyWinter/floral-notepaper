@@ -256,8 +256,8 @@ pub(crate) fn append_note_operation(
             title: note.title,
             content: merged,
             category: note.category,
-            tags: note.tags,
-            pinned: note.pinned,
+            tags: None,
+            pinned: None,
         },
     )?;
     external_sync::touch_external_rev(store.data_dir())?;
@@ -948,8 +948,8 @@ fn execute_action_with_summary(
                     title,
                     content: content_text,
                     category,
-                    tags,
-                    pinned,
+                    tags: Some(tags),
+                    pinned: Some(pinned),
                 })
                 .cli()?;
             external_sync::touch_external_rev(store.data_dir()).cli()?;
@@ -993,8 +993,8 @@ fn execute_action_with_summary(
                         title: title.unwrap_or(existing.title),
                         content: next_content,
                         category: category.unwrap_or(existing.category),
-                        tags: tags.unwrap_or(existing.tags),
-                        pinned: pinned.unwrap_or(existing.pinned),
+                        tags,
+                        pinned,
                     },
                 )
                 .cli()?;

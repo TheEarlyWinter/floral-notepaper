@@ -131,7 +131,7 @@ impl NoteStore {
 
     pub fn restore_note_version(&self, id: &str, version_id: &str) -> Result<Note, AppError> {
         let _lock = self.lock_metadata_mutation()?;
-        self.ensure_storage()?;
+        self.ensure_storage_locked()?;
         let version_path = self.note_version_path(id, version_id)?;
         let content = fs::read_to_string(&version_path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -140,15 +140,15 @@ impl NoteStore {
                 AppError::from(error)
             }
         })?;
-        let note = self.read_note(id)?;
+        let note = self.read_note_unlocked(id)?;
         self.update_note_unlocked(
             id,
             SaveNoteRequest {
                 title: note.title,
                 content,
                 category: note.category,
-                tags: note.tags,
-                pinned: note.pinned,
+                tags: None,
+                pinned: None,
             },
         )
     }

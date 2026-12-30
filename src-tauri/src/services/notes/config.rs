@@ -272,6 +272,22 @@ impl NoteStore {
         Ok(config)
     }
 
+    /// 仅更新浮窗字号：在配置锁内重新读取最新 config.json，避免与其它窗口
+    /// 并发保存整份配置时互相覆盖（例如把刚改好的主题/快捷键回滚）。
+    pub fn update_surface_font_size(&self, surface_font_size: u32) -> Result<AppConfig, AppError> {
+        let _lock = lock_config()?;
+        self.ensure_config_dir()?;
+        let path = self.config_path();
+        let mut config: AppConfig = if path.exists() {
+            serde_json::from_str(&fs::read_to_string(&path)?)?
+        } else {
+            self.default_config()
+        };
+        config.surface_font_size = surface_font_size.clamp(8, 30);
+        write_json_atomic(&path, &config)?;
+        Ok(config)
+    }
+
     pub fn save_config(&self, mut config: AppConfig) -> Result<AppConfig, AppError> {
         let _lock = lock_config()?;
         self.ensure_config_dir()?;
@@ -591,7 +607,10 @@ impl NoteStore {
             let Some(name) = file_name.to_str() else {
                 return Ok(true);
             };
-            if name == "config.json" || name == MACOS_SHORTCUT_MIGRATION_MARKER {
+            if name == "config.json"
+                || name == "metadata.json.lock"
+                || name == MACOS_SHORTCUT_MIGRATION_MARKER
+            {
                 continue;
             }
             return Ok(true);

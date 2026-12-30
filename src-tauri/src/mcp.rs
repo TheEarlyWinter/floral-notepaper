@@ -566,8 +566,8 @@ fn execute_tool(
                         title: args.title,
                         content: args.content,
                         category: args.category,
-                        tags: args.tags,
-                        pinned: args.pinned,
+                        tags: Some(args.tags),
+                        pinned: Some(args.pinned),
                     })?;
                     external_sync::touch_external_rev(store.data_dir())?;
                     let target = note.id.clone();
@@ -631,8 +631,8 @@ fn execute_tool(
                             title: args.title.unwrap_or(existing.title),
                             content: args.content.unwrap_or(existing.content),
                             category: args.category.unwrap_or(existing.category),
-                            tags: args.tags.unwrap_or(existing.tags),
-                            pinned: args.pinned.unwrap_or(existing.pinned),
+                            tags: args.tags,
+                            pinned: args.pinned,
                         },
                     )?;
                     external_sync::touch_external_rev(store.data_dir())?;
@@ -1562,8 +1562,8 @@ mod tests {
                 title: "Resource Target".into(),
                 content: "# Resource Body\n- [ ] Pending task\n- [x] Done task".into(),
                 category: "docs".into(),
-                tags: vec!["ref".into()],
-                pinned: false,
+                tags: Some(vec!["ref".into()]),
+                pinned: Some(false),
             })
             .expect("create seed note");
 

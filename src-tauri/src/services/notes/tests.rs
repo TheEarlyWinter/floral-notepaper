@@ -39,8 +39,8 @@ fn save_request(title: &str, content: &str) -> SaveNoteRequest {
         title: title.into(),
         content: content.into(),
         category: String::new(),
-        tags: Vec::new(),
-        pinned: false,
+        tags: Some(Vec::new()),
+        pinned: Some(false),
     }
 }
 
@@ -69,8 +69,8 @@ fn creates_updates_reads_and_deletes_markdown_notes() {
             title: "A/B:Test".into(),
             content: "hello\nworld".into(),
             category: String::new(),
-            tags: vec!["work".into(), "urgent".into()],
-            pinned: true,
+            tags: Some(vec!["work".into(), "urgent".into()]),
+            pinned: Some(true),
         })
         .expect("create note");
 
@@ -97,8 +97,8 @@ fn creates_updates_reads_and_deletes_markdown_notes() {
                 title: "".into(),
                 content: "# 新标题\nsecond line".into(),
                 category: String::new(),
-                tags: vec!["archive".into()],
-                pinned: false,
+                tags: Some(vec!["archive".into()]),
+                pinned: Some(false),
             },
         )
         .expect("update note");
@@ -123,8 +123,8 @@ fn rejects_unsafe_note_paths_and_recovers_unsafe_metadata() {
             title: "越界分类".into(),
             content: "不应写入分类目录外".into(),
             category: "../outside".into(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .is_err());
     assert!(store.create_category(".").is_err());
@@ -134,8 +134,8 @@ fn rejects_unsafe_note_paths_and_recovers_unsafe_metadata() {
             title: "安全笔记".into(),
             content: "正文".into(),
             category: String::new(),
-            tags: vec!["保留".into()],
-            pinned: true,
+            tags: Some(vec!["保留".into()]),
+            pinned: Some(true),
         })
         .expect("create note");
     let metadata_path = store.metadata_path();
@@ -171,8 +171,8 @@ fn merges_notes_preserving_target_history_and_combining_tags() {
             title: "目标笔记".into(),
             content: "目标内容".into(),
             category: "学习".into(),
-            tags: vec!["机械".into()],
-            pinned: true,
+            tags: Some(vec!["机械".into()]),
+            pinned: Some(true),
         })
         .expect("create target");
     let source = store
@@ -180,8 +180,8 @@ fn merges_notes_preserving_target_history_and_combining_tags() {
             title: "来源笔记".into(),
             content: "来源内容".into(),
             category: "收件箱".into(),
-            tags: vec!["机械".into(), "待整理".into()],
-            pinned: false,
+            tags: Some(vec!["机械".into(), "待整理".into()]),
+            pinned: Some(false),
         })
         .expect("create source");
 
@@ -223,8 +223,8 @@ fn serializes_concurrent_note_creations_without_losing_metadata() {
                 title: format!("并发笔记 {index}"),
                 content: format!("正文 {index}"),
                 category: String::new(),
-                tags: Vec::new(),
-                pinned: false,
+                tags: Some(Vec::new()),
+                pinned: Some(false),
             })
         }));
     }
@@ -244,8 +244,8 @@ fn keeps_note_versions_and_restores_a_previous_content_snapshot() {
             title: "历史测试".into(),
             content: "第一版".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note");
 
@@ -256,8 +256,8 @@ fn keeps_note_versions_and_restores_a_previous_content_snapshot() {
                 title: "历史测试".into(),
                 content: "第二版".into(),
                 category: String::new(),
-                tags: Vec::new(),
-                pinned: false,
+                tags: Some(Vec::new()),
+                pinned: Some(false),
             },
         )
         .expect("update note");
@@ -290,8 +290,8 @@ fn keeps_at_most_twenty_note_versions() {
             title: "历史上限".into(),
             content: "版本 0".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note");
 
@@ -303,8 +303,8 @@ fn keeps_at_most_twenty_note_versions() {
                     title: "历史上限".into(),
                     content: format!("版本 {index}"),
                     category: String::new(),
-                    tags: Vec::new(),
-                    pinned: false,
+                    tags: Some(Vec::new()),
+                    pinned: Some(false),
                 },
             )
             .expect("update note");
@@ -338,8 +338,8 @@ fn rebuilds_metadata_when_metadata_json_is_corrupt() {
             title: "第一条".into(),
             content: "# 第一条\n正文".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create first");
     let second = store
@@ -347,8 +347,8 @@ fn rebuilds_metadata_when_metadata_json_is_corrupt() {
             title: "第二条".into(),
             content: "第二条正文".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create second");
 
@@ -785,8 +785,8 @@ fn relocates_data_when_target_dir_is_empty() {
             title: "重定位".into(),
             content: "# 重定位\n正文".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note in old dir");
     old_store.load_config().expect("persist old config");
@@ -823,8 +823,8 @@ fn does_not_merge_relocated_data_into_non_empty_target() {
             title: "旧数据".into(),
             content: "旧正文".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create old note");
     old_store.load_config().expect("persist old config");
@@ -836,8 +836,8 @@ fn does_not_merge_relocated_data_into_non_empty_target() {
             title: "新数据".into(),
             content: "新正文".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create new note");
 
@@ -864,8 +864,8 @@ fn migrate_data_to_moves_items_and_updates_config() {
             title: "迁移测试".into(),
             content: "# 迁移测试\n正文".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note");
 
@@ -904,8 +904,8 @@ fn migrate_data_to_rejects_target_inside_current_data_dir() {
             title: "防护测试".into(),
             content: "正文".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note");
 
@@ -1071,8 +1071,8 @@ fn exports_markdown_file_without_rewriting_content() {
             title: "导出标题".into(),
             content: content.into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note");
     let export_path = root.join("exports").join("导出.md");
@@ -1095,8 +1095,8 @@ fn reconciles_an_orphan_markdown_file_without_losing_existing_metadata() {
             title: "已有笔记".into(),
             content: "已有内容".into(),
             category: String::new(),
-            tags: vec!["kept".into()],
-            pinned: true,
+            tags: Some(vec!["kept".into()]),
+            pinned: Some(true),
         })
         .expect("create existing note");
     let orphan_id = Uuid::new_v4().to_string();
@@ -1127,8 +1127,8 @@ fn rebuilds_fts_for_existing_json_notes_when_derived_state_is_missing() {
             title: "旧笔记一".into(),
             content: "水稻田里的第一条旧记录".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create first note");
     let second = store
@@ -1136,8 +1136,8 @@ fn rebuilds_fts_for_existing_json_notes_when_derived_state_is_missing() {
             title: "旧笔记二".into(),
             content: "水稻田里的第二条旧记录".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create second note");
 
@@ -1162,8 +1162,8 @@ fn rebuilds_fts_when_markdown_changes_outside_the_app() {
             title: "外部编辑".into(),
             content: "外部旧内容".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note");
 
@@ -1194,8 +1194,8 @@ fn restore_backup_rebuilds_metadata_and_fts_from_restored_files() {
             title: "备份中的笔记".into(),
             content: "恢复后应该能搜索到水稻田".into(),
             category: String::new(),
-            tags: vec!["backup".into()],
-            pinned: false,
+            tags: Some(vec!["backup".into()]),
+            pinned: Some(false),
         })
         .expect("create backup note");
     let backup = store.data_dir().join("restore-source.zip");
@@ -1207,8 +1207,8 @@ fn restore_backup_rebuilds_metadata_and_fts_from_restored_files() {
             title: "恢复前的当前笔记".into(),
             content: "这篇不应留在恢复结果中".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create current note");
 
@@ -1238,8 +1238,8 @@ fn explicit_data_migration_rebuilds_fts_without_copying_live_sqlite() {
             title: "迁移索引".into(),
             content: "迁移后也能搜索水稻田".into(),
             category: String::new(),
-            tags: Vec::new(),
-            pinned: false,
+            tags: Some(Vec::new()),
+            pinned: Some(false),
         })
         .expect("create note");
 
@@ -1775,10 +1775,11 @@ fn renaming_bare_id_notes_happens_once() {
 }
 
 #[test]
-fn interrupted_bare_id_rename_resumes_safely() {
-    let store = test_store("bare-id-rename-resume");
+fn interrupted_bare_id_rename_resumes_when_target_content_matches() {
+    let store = test_store("bare-id-rename-resume-same-content");
     let note = bare_id_note("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "");
     let target_name = format!("{}_中断后的第一行.md", note.id);
+    let content = "中断后的第一行\n正文";
     write_json_atomic(
         &store.metadata_path(),
         &MetadataFile {
@@ -1787,13 +1788,9 @@ fn interrupted_bare_id_rename_resumes_safely() {
     )
     .expect("write metadata");
     fs::create_dir_all(store.notes_dir()).expect("create notes dir");
-    fs::write(
-        store.notes_dir().join(&note.file_name),
-        "中断后的第一行\n正文",
-    )
-    .expect("write bare");
+    fs::write(store.notes_dir().join(&note.file_name), content).expect("write bare");
     // 模拟上次迁移已写入新文件，但 metadata 还没提交就中断
-    fs::write(store.notes_dir().join(&target_name), "上次留下的旧副本").expect("write leftover");
+    fs::write(store.notes_dir().join(&target_name), content).expect("write leftover");
 
     let listed = store.list_notes().expect("resume rename");
 
@@ -1802,11 +1799,53 @@ fn interrupted_bare_id_rename_resumes_safely() {
     assert!(!store.notes_dir().join(&note.file_name).exists());
     assert_eq!(
         fs::read_to_string(store.notes_dir().join(&target_name)).expect("read migrated file"),
-        "中断后的第一行\n正文"
+        content
     );
     assert_eq!(
         store.read_note(&note.id).expect("read note").content,
-        "中断后的第一行\n正文"
+        content
+    );
+}
+
+#[test]
+fn bare_id_rename_skips_when_target_content_differs() {
+    let store = test_store("bare-id-rename-skip-different-content");
+    let note = bare_id_note("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "");
+    let target_name = format!("{}_中断后的第一行.md", note.id);
+    let old_content = "中断后的第一行\n旧正文";
+    let target_content = "同步回来的另一设备新版正文";
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: vec![note.clone()],
+        },
+    )
+    .expect("write metadata");
+    fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+    fs::write(store.notes_dir().join(&note.file_name), old_content).expect("write bare");
+    fs::write(store.notes_dir().join(&target_name), target_content).expect("write target");
+
+    let listed = store
+        .list_notes()
+        .expect("list notes with conflicting target");
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file_name, note.file_name);
+    let old_path = store.notes_dir().join(&note.file_name);
+    let target_path = store.notes_dir().join(&target_name);
+    assert!(old_path.exists(), "old bare file must be kept");
+    assert_eq!(
+        fs::read_to_string(&old_path).expect("read old bare file"),
+        old_content
+    );
+    assert!(target_path.exists(), "existing target file must be kept");
+    assert_eq!(
+        fs::read_to_string(&target_path).expect("read existing target file"),
+        target_content
+    );
+    assert_eq!(
+        store.read_note(&note.id).expect("read note").content,
+        old_content
     );
 }
 
@@ -1883,4 +1922,251 @@ fn bare_id_note_that_cannot_be_renamed_keeps_its_file() {
         store.read_note(&note.id).expect("read note").content,
         "第一行"
     );
+}
+
+#[test]
+fn concurrent_list_migration_and_update_note_do_not_lose_data_or_deadlock() {
+    use std::sync::{mpsc, Arc, Barrier};
+    use std::time::Duration;
+
+    for iteration in 0..6 {
+        let store = test_store(&format!("concurrent-migration-update-{iteration}"));
+        let note = bare_id_note("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "");
+        write_json_atomic(
+            &store.metadata_path(),
+            &MetadataFile {
+                notes: vec![note.clone()],
+            },
+        )
+        .expect("write metadata");
+        fs::create_dir_all(store.notes_dir()).expect("create notes dir");
+        fs::write(
+            store.notes_dir().join(&note.file_name),
+            "旧正文第一行\n旧内容",
+        )
+        .expect("write bare note");
+
+        let list_store = NoteStore::new(
+            store.config_dir().to_path_buf(),
+            store.data_dir().to_path_buf(),
+        );
+        let update_store = NoteStore::new(
+            store.config_dir().to_path_buf(),
+            store.data_dir().to_path_buf(),
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let (tx, rx) = mpsc::channel();
+
+        let list_barrier = Arc::clone(&barrier);
+        let list_tx = tx.clone();
+        let list_handle = std::thread::spawn(move || {
+            list_barrier.wait();
+            let _ = list_tx.send(list_store.list_notes().map(|_| ()));
+        });
+        let update_barrier = Arc::clone(&barrier);
+        let update_tx = tx.clone();
+        let update_id = note.id.clone();
+        let update_handle = std::thread::spawn(move || {
+            update_barrier.wait();
+            let result = update_store.update_note(
+                &update_id,
+                SaveNoteRequest {
+                    title: String::new(),
+                    content: "新正文第一行\n新内容".into(),
+                    category: String::new(),
+                    tags: Some(vec!["并发标签".into()]),
+                    pinned: Some(true),
+                },
+            );
+            let _ = update_tx.send(result.map(|_| ()));
+        });
+        drop(tx);
+
+        let mut received = 0;
+        let timeout = Duration::from_secs(10);
+        while received < 2 {
+            match rx.recv_timeout(timeout) {
+                Ok(Ok(_)) => received += 1,
+                Ok(Err(error)) => {
+                    panic!("worker failed in iteration {iteration}: {error}")
+                }
+                Err(error) => {
+                    panic!("worker deadlocked or timed out in iteration {iteration}: {error}")
+                }
+            }
+        }
+        list_handle.join().expect("join list worker");
+        update_handle.join().expect("join update worker");
+
+        let reloaded = store.read_note(&note.id).expect("read updated note");
+        assert_eq!(reloaded.content, "新正文第一行\n新内容");
+        assert_eq!(reloaded.tags, ["并发标签"]);
+        assert!(reloaded.pinned);
+        assert!(!store.notes_dir().join(&note.file_name).exists());
+        let listed = store.list_notes().expect("list after concurrent work");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].tags, ["并发标签"]);
+        assert!(listed[0].pinned);
+    }
+}
+
+#[test]
+fn migration_does_not_mark_incomplete_fts_index_as_current() {
+    let store = test_store("fts-migration-incomplete-index");
+    let normal = store
+        .create_note(SaveNoteRequest {
+            title: "正常笔记".into(),
+            content: "共享关键词出现在正常笔记".into(),
+            category: String::new(),
+            tags: Some(Vec::new()),
+            pinned: Some(false),
+        })
+        .expect("create normal note");
+    let mut metadata_notes = store.list_notes().expect("list initial notes");
+    let bare = bare_id_note("dddddddd-dddd-4ddd-8ddd-dddddddddddd", "");
+    metadata_notes.push(bare.clone());
+    write_json_atomic(
+        &store.metadata_path(),
+        &MetadataFile {
+            notes: metadata_notes,
+        },
+    )
+    .expect("write metadata with bare note");
+    fs::write(
+        store.notes_dir().join(&bare.file_name),
+        "共享关键词出现在裸文件笔记",
+    )
+    .expect("write bare note");
+
+    // 模拟 SQLite 派生库被删除后重建
+    crate::services::db::close_db(store.data_dir());
+    for file_name in ["floral.db", "floral.db-wal", "floral.db-shm"] {
+        let path = store.data_dir().join(file_name);
+        if path.exists() {
+            fs::remove_file(path).expect("remove derived database");
+        }
+    }
+
+    let listed = store.list_notes().expect("migrate bare note");
+    let migrated = listed
+        .iter()
+        .find(|note| note.id == bare.id)
+        .expect("bare note listed");
+    assert_ne!(migrated.file_name, bare.file_name);
+
+    let results = store
+        .search_content("共享关键词")
+        .expect("search after migration");
+    let ids = results
+        .iter()
+        .map(|result| result.note_id.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        ids.contains(&normal.id.as_str()),
+        "normal note missing from results: {ids:?}"
+    );
+    assert!(
+        ids.contains(&bare.id.as_str()),
+        "migrated bare note missing from results: {ids:?}"
+    );
+}
+
+#[test]
+fn update_note_preserves_tags_and_pinned_when_omitted() {
+    let store = test_store("optional-tags-pinned");
+    let created = store
+        .create_note(SaveNoteRequest {
+            title: "可选字段".into(),
+            content: "第一版".into(),
+            category: String::new(),
+            tags: Some(vec!["保留标签".into()]),
+            pinned: Some(true),
+        })
+        .expect("create note");
+    let updated = store
+        .update_note(
+            &created.id,
+            SaveNoteRequest {
+                title: "可选字段".into(),
+                content: "第二版".into(),
+                category: String::new(),
+                tags: None,
+                pinned: None,
+            },
+        )
+        .expect("update with omitted optional fields");
+    assert_eq!(updated.tags, ["保留标签"]);
+    assert!(updated.pinned);
+    let reloaded = store.read_note(&created.id).expect("reload note");
+    assert_eq!(reloaded.tags, ["保留标签"]);
+    assert!(reloaded.pinned);
+    assert_eq!(reloaded.content, "第二版");
+
+    let cleared = store
+        .update_note(
+            &created.id,
+            SaveNoteRequest {
+                title: "可选字段".into(),
+                content: "第三版".into(),
+                category: String::new(),
+                tags: Some(vec![]),
+                pinned: Some(false),
+            },
+        )
+        .expect("clear optional fields");
+    assert!(cleared.tags.is_empty());
+    assert!(!cleared.pinned);
+    let reloaded = store.read_note(&created.id).expect("reload cleared note");
+    assert!(reloaded.tags.is_empty());
+    assert!(!reloaded.pinned);
+    assert_eq!(reloaded.content, "第三版");
+
+    let omitted: SaveNoteRequest =
+        serde_json::from_str(r#"{"title":"","content":"x"}"#).expect("deserialize omitted fields");
+    assert_eq!(omitted.tags, None);
+    assert_eq!(omitted.pinned, None);
+}
+
+#[test]
+fn update_surface_font_size_only_changes_font_size_and_clamps() {
+    let store = test_store("update-surface-font-size");
+    let mut config = store.load_config().expect("load default config");
+    config.theme = "dark".into();
+    config.global_shortcut = "Ctrl+Alt+N".into();
+    config.font_size = 19;
+    config.surface_font_size = 12;
+    let saved = store.save_config(config).expect("save customized config");
+
+    let updated = store
+        .update_surface_font_size(18)
+        .expect("update font size");
+    let mut expected = saved.clone();
+    expected.surface_font_size = 18;
+    assert_eq!(updated, expected);
+    assert_eq!(updated.theme, "dark");
+    assert_eq!(updated.global_shortcut, "Ctrl+Alt+N");
+    assert_eq!(updated.font_size, 19);
+    assert_eq!(updated.surface_font_size, 18);
+
+    let reloaded = store.load_config().expect("reload config");
+    assert_eq!(reloaded, expected);
+
+    assert_eq!(
+        store
+            .update_surface_font_size(1)
+            .expect("clamp low")
+            .surface_font_size,
+        8
+    );
+    assert_eq!(
+        store
+            .update_surface_font_size(99)
+            .expect("clamp high")
+            .surface_font_size,
+        30
+    );
+    let reloaded = store.load_config().expect("reload clamped config");
+    assert_eq!(reloaded.surface_font_size, 30);
+    assert_eq!(reloaded.theme, "dark");
+    assert_eq!(reloaded.global_shortcut, "Ctrl+Alt+N");
 }

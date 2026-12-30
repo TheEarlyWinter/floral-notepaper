@@ -263,8 +263,8 @@ pub fn toggle_todo(store: &NoteStore, note_id: &str, index: usize) -> Result<Tod
             title: note.title,
             content: updated_content,
             category: note.category,
-            tags: note.tags,
-            pinned: note.pinned,
+            tags: None,
+            pinned: None,
         },
     )?;
 
@@ -323,8 +323,8 @@ mod tests {
                 )
                 .into(),
                 category: "work".into(),
-                tags: vec!["todo".into()],
-                pinned: true,
+                tags: Some(vec!["todo".into()]),
+                pinned: Some(true),
             })
             .expect("create note");
 
@@ -387,8 +387,8 @@ mod tests {
                 title: "A".into(),
                 content: "- [x] done a\n- [ ] pending a\n".into(),
                 category: String::new(),
-                tags: vec![],
-                pinned: false,
+                tags: Some(vec![]),
+                pinned: Some(false),
             })
             .expect("create note A");
         let note_b = store
@@ -396,8 +396,8 @@ mod tests {
                 title: "B".into(),
                 content: "* [ ] pending b\n".into(),
                 category: "study".into(),
-                tags: vec![],
-                pinned: false,
+                tags: Some(vec![]),
+                pinned: Some(false),
             })
             .expect("create note B");
 
@@ -431,8 +431,8 @@ mod tests {
                 title: "Plan".into(),
                 content: "- [ ] first\n- [X] second\n".into(),
                 category: "ops".into(),
-                tags: vec!["tag1".into(), "tag2".into()],
-                pinned: true,
+                tags: Some(vec!["tag1".into(), "tag2".into()]),
+                pinned: Some(true),
             })
             .expect("create note");
 

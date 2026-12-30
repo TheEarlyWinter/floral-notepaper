@@ -317,8 +317,8 @@ fn webdav_sync_merges_metadata_conflicts_non_destructively() {
             title: "来自 A".into(),
             content: "内容 A".into(),
             category: String::new(),
-            tags: vec!["a".into()],
-            pinned: false,
+            tags: Some(vec!["a".into()]),
+            pinned: Some(false),
         })
         .expect("create note a");
     let note_b = store_b
@@ -326,8 +326,8 @@ fn webdav_sync_merges_metadata_conflicts_non_destructively() {
             title: "来自 B".into(),
             content: "内容 B".into(),
             category: String::new(),
-            tags: vec!["b".into()],
-            pinned: true,
+            tags: Some(vec!["b".into()]),
+            pinned: Some(true),
         })
         .expect("create note b");
 
@@ -544,8 +544,8 @@ fn git_sync_end_to_end_with_local_bare_repo_and_conflict_backup() {
             title: "中文笔记".into(),
             content: "来自设备 A 的初始内容".into(),
             category: "工作".into(),
-            tags: vec!["同步".into()],
-            pinned: false,
+            tags: Some(vec!["同步".into()]),
+            pinned: Some(false),
         })
         .expect("create note a");
     fs::write(dir_a.join("floral.db"), b"sqlite").expect("db");

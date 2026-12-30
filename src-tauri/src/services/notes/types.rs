@@ -171,9 +171,9 @@ pub struct SaveNoteRequest {
     #[serde(default)]
     pub category: String,
     #[serde(default)]
-    pub tags: Vec<String>,
+    pub tags: Option<Vec<String>>,
     #[serde(default)]
-    pub pinned: bool,
+    pub pinned: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

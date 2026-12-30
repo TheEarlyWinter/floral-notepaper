@@ -916,8 +916,8 @@ mod tests {
                 title: "编译器设计".into(),
                 content: "词法分析与语法分析基础".into(),
                 category: String::new(),
-                tags: vec!["cs".into()],
-                pinned: false,
+                tags: Some(vec!["cs".into()]),
+                pinned: Some(false),
             })
             .expect("create n1");
         let n2 = store
@@ -925,8 +925,8 @@ mod tests {
                 title: "词法分析实现".into(),
                 content: "状态机与语法分析".into(),
                 category: String::new(),
-                tags: vec!["cs".into()],
-                pinned: false,
+                tags: Some(vec!["cs".into()]),
+                pinned: Some(false),
             })
             .expect("create n2");
 

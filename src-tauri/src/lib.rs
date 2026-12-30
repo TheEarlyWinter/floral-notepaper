@@ -917,6 +917,16 @@ fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError>
 }
 
 #[tauri::command]
+fn config_update_surface_font_size(
+    app: AppHandle,
+    surface_font_size: u32,
+) -> Result<AppConfig, AppError> {
+    let saved = default_store()?.update_surface_font_size(surface_font_size)?;
+    let _ = app.emit("config-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
 fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppConfig, AppError> {
     let store = default_store()?;
     let new_path = PathBuf::from(&new_data_dir).join("floral");
@@ -1280,6 +1290,7 @@ pub fn run() {
             config_get,
             copy_background_image,
             config_save,
+            config_update_surface_font_size,
             config_migrate_data_dir,
             global_shortcut_check,
             start_shortcut_recording,
