@@ -40,6 +40,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     editorFontFamily: "",
     editorLineHeight: 1.8,
     editorParagraphSpacing: 0,
+    preserveBlankLines: false,
     editorWidth: "normal",
     sidebarPosition: "left",
     windowOpacity: 1,

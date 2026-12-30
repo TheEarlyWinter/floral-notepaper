@@ -391,6 +391,7 @@
     "tileDoubleClickToEdit": "Double-click tile to edit",
     "tileSaveReturnsToPin": "Return to tile after saving",
     "renderHtmlMarkdown": "Render HTML tags in Markdown",
+    "preserveBlankLines": "Keep extra blank lines between paragraphs",
     "splitScrollSync": "Split view scroll sync",
     "title": "Settings",
     "update": {

@@ -79,6 +79,7 @@ interface EditorPaneProps {
   setContent: (value: string) => void;
   markDirty: () => void;
   fontSize: number;
+  preserveBlankLines?: boolean;
   allowRawHtml: boolean;
   imageBaseDir: string | null;
   externalImageBaseDir: string | null;
@@ -133,6 +134,7 @@ export function EditorPane({
   setContent,
   markDirty,
   fontSize,
+  preserveBlankLines = false,
   allowRawHtml,
   imageBaseDir,
   externalImageBaseDir,
@@ -641,6 +643,7 @@ export function EditorPane({
                         : undefined
                     }
                     fontSize={fontSize}
+                    preserveBlankLines={preserveBlankLines}
                     renderHtml={allowRawHtml}
                     imageBaseDir={isExternal ? undefined : (imageBaseDir ?? undefined)}
                     externalImageBaseDir={

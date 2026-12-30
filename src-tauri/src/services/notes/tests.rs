@@ -397,6 +397,7 @@ fn reads_and_writes_config_json() {
     assert_eq!(default_config.preset_theme, "default");
     assert_eq!(default_config.code_theme, "light");
     assert_eq!(default_config.editor_line_height, 1.8);
+    assert!(!default_config.preserve_blank_lines);
     assert_eq!(default_config.window_opacity, 1.0);
     assert!(default_config.link_preview);
     assert!(default_config.templates.is_empty());
@@ -451,6 +452,7 @@ fn reads_and_writes_config_json() {
         editor_font_family: "Source Han Serif SC".into(),
         editor_line_height: 2.0,
         editor_paragraph_spacing: 12,
+        preserve_blank_lines: true,
         editor_width: "wide".into(),
         sidebar_position: "right".into(),
         window_opacity: 0.85,
@@ -542,6 +544,7 @@ fn loads_legacy_config_with_note_surface_auto_save_enabled() {
     assert_eq!(loaded.preset_theme, "default");
     assert_eq!(loaded.code_theme, "light");
     assert_eq!(loaded.editor_line_height, 1.8);
+    assert!(!loaded.preserve_blank_lines);
     assert_eq!(loaded.window_opacity, 1.0);
     assert!(loaded.link_preview);
     assert_eq!(loaded.locale, "zh-CN");

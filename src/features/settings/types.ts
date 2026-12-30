@@ -69,6 +69,7 @@ export interface AppConfig {
   editorFontFamily: string;
   editorLineHeight: number;
   editorParagraphSpacing: number;
+  preserveBlankLines: boolean;
   editorWidth: EditorWidth;
   // ── 布局定制 ──
   sidebarPosition: SidebarPosition;

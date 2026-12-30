@@ -95,6 +95,8 @@ pub struct AppConfig {
     pub editor_line_height: f64,
     #[serde(default)]
     pub editor_paragraph_spacing: u32,
+    #[serde(default)]
+    pub preserve_blank_lines: bool,
     #[serde(default = "super::config::default_editor_width")]
     pub editor_width: String,
     #[serde(default = "super::config::default_sidebar_position")]

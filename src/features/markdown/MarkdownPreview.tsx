@@ -21,8 +21,11 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { Components, ExtraProps } from "react-markdown";
 import "katex/dist/katex.min.css";
 import remarkAlerts from "./remarkAlerts";
+import remarkCountdown from "./remarkCountdown";
 import remarkWikiLinks from "./remarkWikiLinks";
+import rehypeParagraphSpacing from "./rehypeParagraphSpacing";
 import rehypeTaskLists from "./rehypeTaskLists";
+import { Countdown } from "./Countdown";
 import { cacheExternalMarkdownImage } from "../notes/api";
 import { resolveExternalRelativeImagePath, resolveMarkdownImageSrc } from "./imageSrc";
 
@@ -79,6 +82,7 @@ function extractText(node: React.ReactNode): string {
 interface MarkdownPreviewProps {
   content: string;
   fontSize?: number;
+  preserveBlankLines?: boolean;
   renderHtml?: boolean;
   imageBaseDir?: string;
   /** Parent directory of an explicitly opened external Markdown file. */
@@ -109,7 +113,7 @@ function transformMarkdownUrl(url: string): string {
   return defaultUrlTransform(url);
 }
 
-const remarkPlugins = [remarkGfm, remarkMath, remarkAlerts, remarkWikiLinks];
+const remarkPlugins = [remarkGfm, remarkMath, remarkAlerts, remarkWikiLinks, remarkCountdown];
 const sanitizeSchema = {
   ...defaultSchema,
   tagNames: [...(defaultSchema.tagNames ?? []), "mark", "center", "font", "u", "abbr"],
@@ -124,6 +128,8 @@ const sanitizeSchema = {
       "className",
       "data-alert-type",
       "dataAlertType",
+      "data-countdown-target",
+      "dataCountdownTarget",
     ],
     font: ["color", "size", "face"],
     abbr: ["title"],
@@ -176,13 +182,17 @@ function AlertIcon({ type }: { type: string }) {
   }
 }
 
-function Blockquote({
-  children,
-  node,
-}: {
-  children?: React.ReactNode;
-  node?: { properties?: Record<string, unknown> };
-}) {
+function paragraphStyle(node: ExtraProps["node"]) {
+  const gap = node?.data?.previewGap;
+  if (typeof gap !== "number" && !node?.data?.trimPreviewBottom) return;
+  return {
+    marginTop:
+      typeof gap === "number" ? `calc(var(--editor-paragraph-spacing) + ${gap}lh)` : undefined,
+    marginBottom: node?.data?.trimPreviewBottom ? 0 : undefined,
+  };
+}
+
+function Blockquote({ children, node }: { children?: React.ReactNode } & ExtraProps) {
   const { t } = useTranslation();
   const alertType =
     ((node?.properties?.dataAlertType || node?.properties?.["data-alert-type"]) as string) ?? "";
@@ -206,7 +216,10 @@ function Blockquote({
     );
   }
   return (
-    <blockquote className="border-l-2 border-bamboo/40 pl-4 my-3 text-ink-soft/80 italic leading-[1.9]">
+    <blockquote
+      style={paragraphStyle(node)}
+      className="border-l-2 border-bamboo/40 pl-4 my-3 text-ink-soft/80 italic leading-[var(--editor-line-height)]"
+    >
       {children}
     </blockquote>
   );
@@ -306,7 +319,20 @@ const staticComponents: Components = {
       {children}
     </h4>
   ),
-  p: ({ children }) => <p className="text-ink-soft leading-[1.9]">{children}</p>,
+  p: ({ children, node }) => (
+    <p style={paragraphStyle(node)} className="text-ink-soft leading-[var(--editor-line-height)]">
+      {children}
+    </p>
+  ),
+  span: ({ node, children, ...props }) => {
+    const target =
+      (node?.properties?.dataCountdownTarget as string | undefined) ??
+      (node?.properties?.["data-countdown-target"] as string | undefined);
+    if (typeof target === "string") {
+      return <Countdown target={target} fallback={children} />;
+    }
+    return <span {...props}>{children}</span>;
+  },
   strong: ({ children }) => <strong className="font-semibold text-ink">{children}</strong>,
   em: ({ children }) => <em className="italic text-bamboo-light">{children}</em>,
   blockquote: Blockquote,
@@ -316,8 +342,8 @@ const staticComponents: Components = {
       <ul
         className={
           isTaskList
-            ? "contains-task-list text-ink-soft leading-[1.9] list-none pl-0"
-            : "ml-4 text-ink-soft leading-[1.9] list-disc list-outside marker:text-bamboo/40"
+            ? "contains-task-list text-ink-soft leading-[var(--editor-line-height)] list-none pl-0"
+            : "ml-4 text-ink-soft leading-[var(--editor-line-height)] list-disc list-outside marker:text-bamboo/40"
         }
       >
         {children}
@@ -325,7 +351,7 @@ const staticComponents: Components = {
     );
   },
   ol: ({ children }) => (
-    <ol className="ml-4 text-ink-soft leading-[1.9] list-decimal list-outside marker:text-bamboo/50 marker:font-mono marker:text-[0.85em]">
+    <ol className="ml-4 text-ink-soft leading-[var(--editor-line-height)] list-decimal list-outside marker:text-bamboo/50 marker:font-mono marker:text-[0.85em]">
       {children}
     </ol>
   ),
@@ -467,7 +493,7 @@ function ListItem({
 }: React.LiHTMLAttributes<HTMLLIElement> & ExtraProps) {
   const isTaskItem = Boolean(className?.includes("task-list-item"));
   if (!isTaskItem) {
-    return <li className="text-ink-soft leading-[1.9]">{children}</li>;
+    return <li className="text-ink-soft leading-[var(--editor-line-height)]">{children}</li>;
   }
 
   const checkedProp = node?.properties?.dataTaskChecked ?? node?.properties?.["data-task-checked"];
@@ -476,7 +502,7 @@ function ListItem({
 
   return (
     <li
-      className={`task-list-item relative text-ink-soft leading-[1.9] ${taskText ? "pr-6" : ""}`}
+      className={`task-list-item relative text-ink-soft leading-[var(--editor-line-height)] ${taskText ? "pr-6" : ""}`}
       data-task-checked={checkedProp === "true" ? "true" : "false"}
     >
       {children}
@@ -511,6 +537,7 @@ function TaskCheckbox({
 export function MarkdownPreview({
   content,
   fontSize = 14,
+  preserveBlankLines = false,
   renderHtml = false,
   imageBaseDir,
   externalImageBaseDir,
@@ -519,6 +546,13 @@ export function MarkdownPreview({
   onContentChange,
 }: MarkdownPreviewProps) {
   const { t } = useTranslation();
+  const rehypePlugins = useMemo<Parameters<typeof Markdown>[0]["rehypePlugins"]>(() => {
+    const base = renderHtml ? rehypePluginsWithHtml : rehypePluginsDefault;
+    if (!preserveBlankLines) return base;
+    return [...(base ?? []), [rehypeParagraphSpacing, 0, true]] as Parameters<
+      typeof Markdown
+    >[0]["rehypePlugins"];
+  }, [renderHtml, preserveBlankLines]);
   const components = useMemo<Components>(
     () => ({
       ...staticComponents,
@@ -599,14 +633,14 @@ export function MarkdownPreview({
         {content.trim() ? (
           <Markdown
             remarkPlugins={remarkPlugins}
-            rehypePlugins={renderHtml ? rehypePluginsWithHtml : rehypePluginsDefault}
+            rehypePlugins={rehypePlugins}
             components={components}
             urlTransform={transformMarkdownUrl}
           >
             {content}
           </Markdown>
         ) : (
-          <p className="text-ink-ghost leading-[1.9]">
+          <p className="text-ink-ghost leading-[var(--editor-line-height)]">
             {t("markdown.emptyHint", { defaultValue: "预览区会显示当前笔记内容" })}
           </p>
         )}

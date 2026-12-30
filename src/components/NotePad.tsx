@@ -158,6 +158,7 @@ export function NotePad({
   const [tileColorMode, setTileColorMode] = useState<TileColorMode>("system");
   const [surfaceFontSize, setSurfaceFontSize] = useState(14);
   const [tileRenderMarkdown, setTileRenderMarkdown] = useState(false);
+  const [preserveBlankLines, setPreserveBlankLines] = useState(false);
   const [tileDesktopOnly, setTileDesktopOnly] = useState<boolean | null>(null);
   const [tileDoubleClickToEdit, setTileDoubleClickToEdit] = useState(false);
   const [tileSaveReturnsToPin, setTileSaveReturnsToPin] = useState(false);
@@ -248,6 +249,7 @@ export function NotePad({
           setNoteSurfaceAutoSave(loadedConfig.noteSurfaceAutoSave);
           setSurfaceFontSize(loadedConfig.surfaceFontSize ?? 14);
           setTileRenderMarkdown(loadedConfig.tileRenderMarkdown ?? false);
+          setPreserveBlankLines(loadedConfig.preserveBlankLines ?? false);
           const desktopOnly = loadedConfig.tileDesktopOnly ?? false;
           tileDesktopOnlyRef.current = desktopOnly;
           setTileDesktopOnly(desktopOnly);
@@ -335,6 +337,7 @@ export function NotePad({
       tileColorMode?: TileColorMode;
       surfaceFontSize?: number;
       tileRenderMarkdown?: boolean;
+      preserveBlankLines?: boolean;
       tileDesktopOnly?: boolean;
       tileDoubleClickToEdit?: boolean;
       tileSaveReturnsToPin?: boolean;
@@ -350,6 +353,8 @@ export function NotePad({
       if (event.payload.surfaceFontSize != null) setSurfaceFontSize(event.payload.surfaceFontSize);
       if (event.payload.tileRenderMarkdown != null)
         setTileRenderMarkdown(event.payload.tileRenderMarkdown);
+      if (event.payload.preserveBlankLines != null)
+        setPreserveBlankLines(event.payload.preserveBlankLines);
       if (event.payload.tileDesktopOnly != null) {
         tileDesktopOnlyRef.current = event.payload.tileDesktopOnly;
         setTileDesktopOnly(event.payload.tileDesktopOnly);
@@ -919,6 +924,7 @@ export function NotePad({
           color={tileColor}
           fontSize={surfaceFontSize}
           renderMarkdown={tileRenderMarkdown}
+          preserveBlankLines={preserveBlankLines}
           imageBaseDir={imageBaseDir ?? undefined}
           width="100%"
           className="h-full cursor-default"

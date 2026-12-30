@@ -334,6 +334,7 @@ impl NoteStore {
             editor_font_family: String::new(),
             editor_line_height: default_editor_line_height(),
             editor_paragraph_spacing: 0,
+            preserve_blank_lines: false,
             editor_width: default_editor_width(),
             sidebar_position: default_sidebar_position(),
             window_opacity: default_window_opacity(),

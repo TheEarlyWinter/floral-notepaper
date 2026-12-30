@@ -455,6 +455,7 @@ describe("CommandPalette", () => {
       editorFontFamily: "",
       editorLineHeight: 1.8,
       editorParagraphSpacing: 0,
+      preserveBlankLines: false,
       editorWidth: "normal",
       sidebarPosition: "left",
       windowOpacity: 1,

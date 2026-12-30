@@ -1324,6 +1324,7 @@ export function MainWindow({
               setContent={setContent}
               markDirty={markDirty}
               fontSize={settingsConfig?.fontSize ?? 14}
+              preserveBlankLines={settingsConfig?.preserveBlankLines ?? false}
               allowRawHtml={allowRawHtml}
               imageBaseDir={imageBaseDir}
               externalImageBaseDir={externalImageBaseDir}

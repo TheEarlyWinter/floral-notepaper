@@ -955,6 +955,18 @@ input::placeholder {
   font-family: var(--font-mono);
 }
 
+/* ── Inline Markdown countdown ── */
+.markdown-countdown {
+  color: var(--color-bamboo);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.markdown-countdown-overdue {
+  color: var(--color-danger, var(--color-bamboo-light));
+}
+
 /* ── GFM Alerts ── */
 .markdown-alert {
   margin: 0.75rem 0;

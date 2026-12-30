@@ -16,6 +16,7 @@ export interface TileProps extends Omit<
   rotation?: number;
   fontSize?: number;
   renderMarkdown?: boolean;
+  preserveBlankLines?: boolean;
   imageBaseDir?: string;
   onContentChange?: (content: string) => void;
 }
@@ -77,6 +78,7 @@ export function Tile({
   rotation = 0,
   fontSize = 14,
   renderMarkdown: renderMarkdownProp = false,
+  preserveBlankLines = false,
   imageBaseDir,
   onContentChange,
   className = "",
@@ -145,6 +147,7 @@ export function Tile({
               <MarkdownPreview
                 content={content}
                 fontSize={fontSize}
+                preserveBlankLines={preserveBlankLines}
                 renderHtml={false}
                 imageBaseDir={imageBaseDir}
                 onContentChange={onContentChange}

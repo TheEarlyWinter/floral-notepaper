@@ -647,6 +647,12 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
             }}
           />
 
+          <ToggleRow
+            label={t("settings.preserveBlankLines", { defaultValue: "保留段落间额外的空行" })}
+            checked={config.preserveBlankLines ?? false}
+            onChange={(checked) => setConfigValue("preserveBlankLines", checked)}
+          />
+
           <div className="space-y-1.5">
             <label className="block text-[11px] font-body text-ink-faint/70 px-0.5">
               {t("settings.typography.editorWidth", { defaultValue: "编辑器宽度" })}

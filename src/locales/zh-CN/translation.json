@@ -391,6 +391,7 @@
     "tileDoubleClickToEdit": "双击磁贴进入编辑",
     "tileSaveReturnsToPin": "保存后回到磁贴",
     "renderHtmlMarkdown": "允许 HTML 标签渲染",
+    "preserveBlankLines": "保留段落间额外的空行",
     "splitScrollSync": "分栏同步滚动",
     "title": "应用设置",
     "update": {
