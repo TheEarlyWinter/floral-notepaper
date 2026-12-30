@@ -393,6 +393,11 @@
     "renderHtmlMarkdown": "Render HTML tags in Markdown",
     "preserveBlankLines": "Keep extra blank lines between paragraphs",
     "splitScrollSync": "Split view scroll sync",
+    "editorExperience": "Editor experience",
+    "ctrlWheelZoom": "Ctrl+wheel to zoom font size",
+    "autoSaveOnFocusChange": "Auto-save when the editor or window loses focus",
+    "trimTrailingWhitespace": "Trim trailing whitespace on save",
+    "insertFinalNewline": "Add a final newline on save",
     "title": "Settings",
     "update": {
       "advanced": "Advanced",

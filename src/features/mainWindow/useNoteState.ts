@@ -13,6 +13,10 @@ import { metadataFromNote } from "../notes/noteUtils";
 import type { ExternalFile, Note, NoteMetadata } from "../notes/types";
 import { canRenderRawHtml } from "../markdown/renderPolicy";
 import type { AppConfig } from "../settings/types";
+import {
+  isEquivalentAfterSaveNormalization,
+  resolveContentSaveOptions,
+} from "./contentNormalization";
 import type { SaveState } from "./types";
 import { useLoadEpoch } from "./useLoadEpoch";
 import { isSaveBusyForRefresh } from "./useNoteSaveQueue";
@@ -84,6 +88,8 @@ export function useNoteState({ settingsConfig, setCategories, navPush }: UseNote
   pinnedValueRef.current = isPinned;
   const notesRef = useRef(notes);
   notesRef.current = notes;
+  const saveNormalizationRef = useRef(resolveContentSaveOptions(settingsConfig));
+  saveNormalizationRef.current = resolveContentSaveOptions(settingsConfig);
   const externalFilesRef = useRef(externalFiles);
   externalFilesRef.current = externalFiles;
 
@@ -110,7 +116,17 @@ export function useNoteState({ settingsConfig, setCategories, navPush }: UseNote
         selectedIdRef.current === note.id &&
         titleValueRef.current === note.title &&
         contentValueRef.current === note.content;
-      if (isSameNote) {
+      // 保存规范化回环：落盘版本与编辑缓冲仅差行尾空白/末尾换行时同样视为同一份，
+      // 保留编辑缓冲、光标与 undo 历史栈，不整篇重置（WYSIWYG 外部变更会清 history）。
+      const isSameNoteAfterSaveNormalization =
+        selectedIdRef.current === note.id &&
+        titleValueRef.current === note.title &&
+        isEquivalentAfterSaveNormalization(
+          contentValueRef.current,
+          note.content,
+          saveNormalizationRef.current,
+        );
+      if (isSameNote || isSameNoteAfterSaveNormalization) {
         // 内容未变化的回环（如保存完成后的 notes-changed 事件）：
         // 不重置编辑器，保留光标位置与 undo 历史栈，只同步元数据
         const nextTags = note.tags || [];

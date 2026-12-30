@@ -393,6 +393,11 @@
     "renderHtmlMarkdown": "允许 HTML 标签渲染",
     "preserveBlankLines": "保留段落间额外的空行",
     "splitScrollSync": "分栏同步滚动",
+    "editorExperience": "编辑器体验",
+    "ctrlWheelZoom": "Ctrl+滚轮缩放字号",
+    "autoSaveOnFocusChange": "编辑器/窗口失焦时自动保存",
+    "trimTrailingWhitespace": "保存时删除行尾空白",
+    "insertFinalNewline": "保存时补齐末尾换行",
     "title": "应用设置",
     "update": {
       "advanced": "高级",

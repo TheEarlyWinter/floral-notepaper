@@ -8,6 +8,7 @@ import {
   useState,
   type ClipboardEvent,
   type DragEvent,
+  type FocusEvent,
   type MutableRefObject,
   type RefObject,
 } from "react";
@@ -32,6 +33,7 @@ import { handleListEnterKeyDown } from "./listContinuation";
 import { FindReplaceBar, OutlinePanel } from "./lazyPanels";
 import { WysiwygEditor, type WysiwygEditorHandleWithImage } from "../wysiwyg/WysiwygEditor";
 import { WysiwygErrorBoundary } from "./WysiwygErrorBoundary";
+import { useCtrlWheelZoom } from "./editorZoom";
 import { findMatches as findMatchesInText } from "../notes/findReplace";
 
 type CssHighlightConstructor = new (...ranges: AbstractRange[]) => unknown;
@@ -99,6 +101,12 @@ interface EditorPaneProps {
   findFocusSignal: number;
   onToggleFindReplace: () => void;
   onCloseFind: () => void;
+  /** Ctrl+滚轮缩放字号开关（缺省开启）；关闭时仍拦截整页缩放。 */
+  ctrlWheelZoomEnabled?: boolean;
+  /** Ctrl+滚轮缩放回调：direction=1 放大一级、-1 缩小一级（上层负责防抖持久化）。 */
+  onEditorFontZoom?: (direction: 1 | -1) => void;
+  /** 编辑区失焦回调（失焦自动保存接线；textarea 与 WYSIWYG 编辑面共用）。 */
+  onEditorBlur?: (event: FocusEvent<HTMLElement>) => void;
 }
 
 export function EditorPane({
@@ -154,6 +162,9 @@ export function EditorPane({
   findFocusSignal,
   onToggleFindReplace,
   onCloseFind,
+  ctrlWheelZoomEnabled,
+  onEditorFontZoom,
+  onEditorBlur,
 }: EditorPaneProps) {
   const wikiCompletion = useWikiLinkAutocomplete({
     content,
@@ -168,6 +179,34 @@ export function EditorPane({
 
   const [findHighlight, setFindHighlight] = useState<FindHighlightState | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
+
+  // Ctrl+滚轮缩放接管三处编辑面：源码 textarea、WYSIWYG 滚动容器、分栏/预览滚动容器。
+  // 视图模式切换会重挂对应元素，remountKey 变化后重新绑定；WYSIWYG 还随笔记切换重挂。
+  const emptyWysiwygScrollRef = useRef<HTMLDivElement | null>(null);
+  const effectiveWysiwygScrollRef = wysiwygScrollRef ?? emptyWysiwygScrollRef;
+  const ctrlWheelZoomActive = ctrlWheelZoomEnabled !== false;
+  const handleFontZoom = onEditorFontZoom ?? (() => undefined);
+  useCtrlWheelZoom(
+    contentRef,
+    effectiveViewMode === "edit" || effectiveViewMode === "split",
+    ctrlWheelZoomActive,
+    handleFontZoom,
+    effectiveViewMode,
+  );
+  useCtrlWheelZoom(
+    effectiveWysiwygScrollRef,
+    effectiveViewMode === "wysiwyg",
+    ctrlWheelZoomActive,
+    handleFontZoom,
+    `${effectiveViewMode}:${selectedId ?? "none"}:${noteTransitionKey}`,
+  );
+  useCtrlWheelZoom(
+    previewScrollRef,
+    effectiveViewMode === "preview" || effectiveViewMode === "split",
+    ctrlWheelZoomActive,
+    handleFontZoom,
+    effectiveViewMode,
+  );
 
   useEffect(() => {
     if (!findOpen || !selectedId) {
@@ -436,6 +475,7 @@ export function EditorPane({
                     compressQuality={imageCompressQuality}
                     scrollContainerRef={wysiwygScrollRef}
                     noteTransitionKey={noteTransitionKey}
+                    onBlur={onEditorBlur}
                   />
                 </WysiwygErrorBoundary>
               </div>
@@ -541,7 +581,10 @@ export function EditorPane({
                       onCompositionEnd={(event) =>
                         wikiCompletion.handleCompositionEnd(event.currentTarget)
                       }
-                      onBlur={wikiCompletion.handleBlur}
+                      onBlur={(event) => {
+                        wikiCompletion.handleBlur();
+                        onEditorBlur?.(event);
+                      }}
                       onPaste={onPaste}
                       onDrop={onDrop}
                       onDragOver={onDragOver}

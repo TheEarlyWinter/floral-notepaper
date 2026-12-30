@@ -328,6 +328,37 @@ export function SettingsPanel({ config, onChange, onMigrateDataDir, onClose }: S
           />
         </section>
 
+        {/* ══ 编辑器体验：失焦保存 / 保存清理 / Ctrl+滚轮缩放 ══ */}
+        <section className="space-y-2 pt-3 border-t border-paper-deep/20">
+          <h3 className="text-[11px] font-display font-medium text-ink-faint/80">
+            {t("settings.editorExperience", { defaultValue: "编辑器体验" })}
+          </h3>
+          <ToggleRow
+            label={t("settings.ctrlWheelZoom", { defaultValue: "Ctrl+滚轮缩放字号" })}
+            checked={config.ctrlWheelZoom ?? true}
+            onChange={(checked) => setConfigValue("ctrlWheelZoom", checked)}
+          />
+          <ToggleRow
+            label={t("settings.autoSaveOnFocusChange", {
+              defaultValue: "编辑器/窗口失焦时自动保存",
+            })}
+            checked={config.autoSaveOnFocusChange ?? false}
+            onChange={(checked) => setConfigValue("autoSaveOnFocusChange", checked)}
+          />
+          <ToggleRow
+            label={t("settings.trimTrailingWhitespace", {
+              defaultValue: "保存时删除行尾空白",
+            })}
+            checked={config.trimTrailingWhitespace ?? false}
+            onChange={(checked) => setConfigValue("trimTrailingWhitespace", checked)}
+          />
+          <ToggleRow
+            label={t("settings.insertFinalNewline", { defaultValue: "保存时补齐末尾换行" })}
+            checked={config.insertFinalNewline ?? false}
+            onChange={(checked) => setConfigValue("insertFinalNewline", checked)}
+          />
+        </section>
+
         {/* 快捷键功能设置区域，与上方常规设置分开 */}
         <section className="space-y-2">
           <ToggleRow

@@ -61,6 +61,7 @@ import { useEditorActions } from "../features/mainWindow/useEditorActions";
 import { useMainWindowShortcuts } from "../features/mainWindow/useMainWindowShortcuts";
 import { useMainWindowSync } from "../features/mainWindow/useMainWindowSync";
 import { useNoteOperations } from "../features/mainWindow/useNoteOperations";
+import { clampEditorFontSize } from "../features/mainWindow/editorZoom";
 import { isSaveBusyForRefresh, useNoteSaveQueue } from "../features/mainWindow/useNoteSaveQueue";
 import type { WysiwygEditorHandleWithImage } from "../features/wysiwyg/WysiwygEditor";
 import { useNoteState } from "../features/mainWindow/useNoteState";
@@ -139,6 +140,8 @@ export function MainWindow({
   const wysiwygScrollRef = useRef<HTMLDivElement | null>(null);
   const [pendingHitOffset, setPendingHitOffset] = useState<number | null>(null);
   const windowLabelRef = useRef("main");
+  const settingsConfigRef = useRef(settingsConfig);
+  settingsConfigRef.current = settingsConfig;
   const { dir: imageBaseDir, refresh: refreshImageBaseDir } = useImageBaseDir();
 
   const isMacOS = useMemo(() => {
@@ -371,30 +374,31 @@ export function MainWindow({
   );
   const charCount = useMemo(() => countNoteChars(deferredContent), [deferredContent]);
 
-  const { saveQueueRef, markDirty, saveCurrentNote } = useNoteSaveQueue({
-    selectedId,
-    content,
-    title,
-    isExternal,
-    saveState,
-    setSaveState,
-    settingsConfig,
-    selectedIdRef,
-    titleValueRef,
-    contentValueRef,
-    tagsValueRef,
-    pinnedValueRef,
-    notesRef,
-    externalFilesRef,
-    saveStateRef,
-    editRevisionRef,
-    externalFileMtimeRef,
-    lastExternalSaveRef,
-    isExternalRef,
-    windowLabelRef,
-    replaceNoteMetadata,
-    t,
-  });
+  const { saveQueueRef, markDirty, saveCurrentNote, handleEditorFocusChangeBlur } =
+    useNoteSaveQueue({
+      selectedId,
+      content,
+      title,
+      isExternal,
+      saveState,
+      setSaveState,
+      settingsConfig,
+      selectedIdRef,
+      titleValueRef,
+      contentValueRef,
+      tagsValueRef,
+      pinnedValueRef,
+      notesRef,
+      externalFilesRef,
+      saveStateRef,
+      editRevisionRef,
+      externalFileMtimeRef,
+      lastExternalSaveRef,
+      isExternalRef,
+      windowLabelRef,
+      replaceNoteMetadata,
+      t,
+    });
 
   const {
     collapsedCategories,
@@ -446,6 +450,22 @@ export function MainWindow({
     closeAllSidePanels,
     setAboutOpen,
   });
+
+  // Ctrl+滚轮缩放：以同步 ref 读取当前字号（连续滚轮事件可能在 React 提交前到达，
+  // 先写回 ref 避免丢失缩放步进），再经 handleSettingsChange 走既有 300ms 防抖持久化。
+  const handleEditorFontZoom = useCallback(
+    (direction: 1 | -1) => {
+      const config = settingsConfigRef.current;
+      if (!config) return;
+      const currentSize = config.fontSize ?? 14;
+      const nextSize = clampEditorFontSize(currentSize + direction);
+      if (nextSize === currentSize) return;
+      const nextConfig = { ...config, fontSize: nextSize };
+      settingsConfigRef.current = nextConfig;
+      handleSettingsChange(nextConfig);
+    },
+    [handleSettingsChange],
+  );
 
   const categoryGroups = useMemo(() => {
     const groups = groupNotesByCategory(
@@ -1257,6 +1277,7 @@ export function MainWindow({
                   contentRef.current?.focus();
                 }
               }}
+              onTitleBlur={handleEditorFocusChangeBlur}
               onTitleChange={(nextTitle) => {
                 setTitle(nextTitle);
                 markDirty();
@@ -1344,6 +1365,9 @@ export function MainWindow({
               findFocusSignal={findFocusSignal}
               onToggleFindReplace={() => setFindShowReplace((prev) => !prev)}
               onCloseFind={closeFindReplace}
+              ctrlWheelZoomEnabled={settingsConfig?.ctrlWheelZoom ?? true}
+              onEditorFontZoom={handleEditorFontZoom}
+              onEditorBlur={handleEditorFocusChangeBlur}
             />
 
             <StatusBar

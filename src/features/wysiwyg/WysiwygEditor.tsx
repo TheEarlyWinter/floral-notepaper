@@ -20,6 +20,7 @@ import {
   useRef,
   type ClipboardEvent,
   type DragEvent,
+  type FocusEvent,
   type RefObject,
 } from "react";
 import type { TFunction } from "i18next";
@@ -90,6 +91,8 @@ export interface WysiwygEditorProps {
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
   /** 切笔记世代键：配合 selectedId 变化在父层 key 重建，杜绝跨笔记 undo 串扰。 */
   noteTransitionKey?: number;
+  /** 编辑面失焦回调（挂在滚动容器上，contentEditable 的 focusout 会冒泡至此）。 */
+  onBlur?: (event: FocusEvent<HTMLElement>) => void;
 }
 
 function rebuildImageRaw(src: string, alt: string): string {
@@ -191,6 +194,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandleWithImage, WysiwygEdi
       onImageError,
       scrollContainerRef,
       noteTransitionKey = 0,
+      onBlur,
     } = props;
 
     const hidden = focusMode || settingsOpen || aboutOpen;
@@ -417,6 +421,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandleWithImage, WysiwygEdi
             }
           }}
           className="flex-1 overflow-y-auto px-5 pb-4"
+          onBlur={onBlur}
         >
           <div
             className="floral-wysiwyg-editor w-full"

@@ -323,6 +323,10 @@ impl NoteStore {
             tile_desktop_only: false,
             render_html_markdown: false,
             split_scroll_sync: true,
+            ctrl_wheel_zoom: default_ctrl_wheel_zoom(),
+            auto_save_on_focus_change: false,
+            trim_trailing_whitespace: false,
+            insert_final_newline: false,
             surface_width: None,
             surface_height: None,
             toggle_visibility_shortcut: default_toggle_visibility_shortcut(),
@@ -694,6 +698,10 @@ pub(super) fn default_tile_ctrl_close() -> bool {
 }
 
 pub(super) fn default_split_scroll_sync() -> bool {
+    true
+}
+
+pub(super) fn default_ctrl_wheel_zoom() -> bool {
     true
 }
 

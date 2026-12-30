@@ -393,6 +393,11 @@
     "renderHtmlMarkdown": "允許 HTML 標籤渲染",
     "preserveBlankLines": "保留段落間額外的空行",
     "splitScrollSync": "分欄同步捲動",
+    "editorExperience": "編輯器體驗",
+    "ctrlWheelZoom": "Ctrl+滾輪縮放字號",
+    "autoSaveOnFocusChange": "編輯器/視窗失焦時自動儲存",
+    "trimTrailingWhitespace": "儲存時刪除行尾空白",
+    "insertFinalNewline": "儲存時補齊末尾換行",
     "title": "應用程式設定",
     "update": {
       "advanced": "進階",

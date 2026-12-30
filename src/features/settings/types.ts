@@ -49,6 +49,14 @@ export interface AppConfig {
   tileDesktopOnly: boolean;
   renderHtmlMarkdown: boolean;
   splitScrollSync: boolean;
+  /** Ctrl+滚轮缩放编辑器字号（默认开启；关闭时仍拦截整页缩放）。旧配置缺省时按开启处理。 */
+  ctrlWheelZoom?: boolean;
+  /** 编辑器/窗口失焦时自动保存当前笔记（默认关闭，严格 opt-in）。 */
+  autoSaveOnFocusChange?: boolean;
+  /** 保存时删除行尾空白（默认关闭；围栏代码块内部行受保护）。 */
+  trimTrailingWhitespace?: boolean;
+  /** 保存时为空文档外补齐末尾换行（默认关闭）。 */
+  insertFinalNewline?: boolean;
   surfaceWidth?: number;
   surfaceHeight?: number;
   toggleVisibilityShortcut: string;

@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { FocusEvent, RefObject } from "react";
 import type { TFunction } from "i18next";
 import { formatShortDate, formatTime } from "../notes/noteUtils";
 import type { ExternalFile, NoteMetadata } from "../notes/types";
@@ -24,6 +24,8 @@ interface NoteHeaderProps {
    * 由编辑器聚焦当前编辑面；不传时保持原有 textarea 聚焦行为。
    */
   onFocusBody?: () => void;
+  /** 标题框失焦回调（失焦自动保存接线；缺省不接）。 */
+  onTitleBlur?: (event: FocusEvent<HTMLElement>) => void;
   onTitleChange: (title: string) => void;
   onTagsChange: (tags: string[]) => void;
 }
@@ -43,6 +45,7 @@ export function NoteHeader({
   saveStateLabel,
   contentRef,
   onFocusBody,
+  onTitleBlur,
   onTitleChange,
   onTagsChange,
 }: NoteHeaderProps) {
@@ -55,6 +58,7 @@ export function NoteHeader({
         type="text"
         value={title}
         onChange={(event) => onTitleChange(event.target.value)}
+        onBlur={onTitleBlur}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();

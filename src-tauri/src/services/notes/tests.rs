@@ -404,6 +404,10 @@ fn reads_and_writes_config_json() {
     assert_eq!(default_config.locale, "zh-CN");
     assert!(default_config.image_compress_webp);
     assert_eq!(default_config.image_compress_quality, 0.85);
+    assert!(default_config.ctrl_wheel_zoom);
+    assert!(!default_config.auto_save_on_focus_change);
+    assert!(!default_config.trim_trailing_whitespace);
+    assert!(!default_config.insert_final_newline);
     assert_eq!(
         default_config.data_dir.as_deref(),
         Some(store.data_dir().to_string_lossy().as_ref())
@@ -442,6 +446,10 @@ fn reads_and_writes_config_json() {
         tile_desktop_only: true,
         render_html_markdown: false,
         split_scroll_sync: true,
+        ctrl_wheel_zoom: false,
+        auto_save_on_focus_change: true,
+        trim_trailing_whitespace: true,
+        insert_final_newline: true,
         surface_width: None,
         surface_height: None,
         toggle_visibility_shortcut: String::new(),
@@ -551,6 +559,10 @@ fn loads_legacy_config_with_note_surface_auto_save_enabled() {
     assert_eq!(loaded.font_size, 14);
     assert_eq!(loaded.surface_font_size, 14);
     assert_eq!(loaded.quick_capture_shortcut, "Alt+Shift+Space");
+    assert!(loaded.ctrl_wheel_zoom);
+    assert!(!loaded.auto_save_on_focus_change);
+    assert!(!loaded.trim_trailing_whitespace);
+    assert!(!loaded.insert_final_newline);
 }
 
 #[test]

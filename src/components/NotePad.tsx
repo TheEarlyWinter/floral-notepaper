@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import type { FocusEvent, MouseEvent } from "react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { createNote, getErrorMessage, getNote, listNotes, updateNote } from "../features/notes/api";
@@ -29,13 +29,19 @@ import {
   startCurrentWindowResize,
 } from "../features/windows/controls";
 import type { ResizeDirection } from "../features/windows/controls";
-import { getConfig } from "../features/settings/api";
+import { getConfig, saveConfig } from "../features/settings/api";
+import {
+  isEquivalentAfterSaveNormalization,
+  normalizeContentForSave,
+  resolveContentSaveOptions,
+} from "../features/mainWindow/contentNormalization";
+import { clampEditorFontSize, useCtrlWheelZoom } from "../features/mainWindow/editorZoom";
 import {
   DEFAULT_TILE_COLOR,
   normalizeTileColor,
   resolveTileColor,
 } from "../features/settings/tileColor";
-import type { TileColorMode } from "../features/settings/types";
+import type { AppConfig, TileColorMode } from "../features/settings/types";
 import {
   shouldEnterPadFromTileOnDoubleClick,
   shouldReturnToTileAfterManualSave,
@@ -157,6 +163,7 @@ export function NotePad({
   const [tileColorRaw, setTileColorRaw] = useState(normalizeTileColor(initialTileColor));
   const [tileColorMode, setTileColorMode] = useState<TileColorMode>("system");
   const [surfaceFontSize, setSurfaceFontSize] = useState(14);
+  const [ctrlWheelZoom, setCtrlWheelZoom] = useState(true);
   const [tileRenderMarkdown, setTileRenderMarkdown] = useState(false);
   const [preserveBlankLines, setPreserveBlankLines] = useState(false);
   const [tileDesktopOnly, setTileDesktopOnly] = useState<boolean | null>(null);
@@ -169,6 +176,10 @@ export function NotePad({
   );
   const [isExiting, setIsExiting] = useState(false);
   const pendingCloseRef = useRef(false);
+  const configRef = useRef<AppConfig | null>(null);
+  const configSaveTimerRef = useRef<number | undefined>(undefined);
+  const surfaceFontSizeRef = useRef(surfaceFontSize);
+  surfaceFontSizeRef.current = surfaceFontSize;
   const titleRef = useRef<HTMLInputElement>(null);
   const contentRef = useRef<HTMLTextAreaElement>(null);
   const tileDragIntentRef = useRef<{ x: number; y: number } | null>(null);
@@ -246,8 +257,10 @@ export function NotePad({
       try {
         const [loadedConfig] = await Promise.all([getConfig(), refreshNotes()]);
         if (!cancelled) {
+          configRef.current = loadedConfig;
           setNoteSurfaceAutoSave(loadedConfig.noteSurfaceAutoSave);
           setSurfaceFontSize(loadedConfig.surfaceFontSize ?? 14);
+          setCtrlWheelZoom(loadedConfig.ctrlWheelZoom ?? true);
           setTileRenderMarkdown(loadedConfig.tileRenderMarkdown ?? false);
           setPreserveBlankLines(loadedConfig.preserveBlankLines ?? false);
           const desktopOnly = loadedConfig.tileDesktopOnly ?? false;
@@ -295,7 +308,14 @@ export function NotePad({
         : null,
     isDirty: () => statusRef.current === "dirty" || statusRef.current === "saveFailed",
     onApplyNote: (note) => {
-      if (note.title === titleValueRef.current && note.content === contentValueRef.current) {
+      if (
+        note.title === titleValueRef.current &&
+        isEquivalentAfterSaveNormalization(
+          contentValueRef.current,
+          note.content,
+          resolveContentSaveOptions(configRef.current),
+        )
+      ) {
         return;
       }
       setEditingNoteId(note.id);
@@ -344,7 +364,25 @@ export function NotePad({
       noteSurfaceAutoSave?: boolean;
       imageCompressWebp?: boolean;
       imageCompressQuality?: number;
+      ctrlWheelZoom?: boolean;
+      autoSaveOnFocusChange?: boolean;
+      trimTrailingWhitespace?: boolean;
+      insertFinalNewline?: boolean;
     }>("config-changed", (event) => {
+      if (configRef.current) {
+        const nextConfig = { ...configRef.current };
+        if (event.payload.surfaceFontSize != null)
+          nextConfig.surfaceFontSize = event.payload.surfaceFontSize;
+        if (event.payload.ctrlWheelZoom != null)
+          nextConfig.ctrlWheelZoom = event.payload.ctrlWheelZoom;
+        if (event.payload.autoSaveOnFocusChange != null)
+          nextConfig.autoSaveOnFocusChange = event.payload.autoSaveOnFocusChange;
+        if (event.payload.trimTrailingWhitespace != null)
+          nextConfig.trimTrailingWhitespace = event.payload.trimTrailingWhitespace;
+        if (event.payload.insertFinalNewline != null)
+          nextConfig.insertFinalNewline = event.payload.insertFinalNewline;
+        configRef.current = nextConfig;
+      }
       const mode = event.payload.tileColorMode ?? tileColorModeRef.current;
       const raw = event.payload.tileColor ?? tileColorRawRef.current;
       setTileColorMode(mode);
@@ -369,6 +407,7 @@ export function NotePad({
         setImageCompressWebp(event.payload.imageCompressWebp);
       if (event.payload.imageCompressQuality != null)
         setImageCompressQuality(event.payload.imageCompressQuality);
+      if (event.payload.ctrlWheelZoom != null) setCtrlWheelZoom(event.payload.ctrlWheelZoom);
     });
     return () => {
       void unlisten.then((fn) => fn());
@@ -427,7 +466,13 @@ export function NotePad({
       // 任务真正执行时读取最新内容，避免排队期间旧闭包覆盖新输入
       const savedContent = contentValueRef.current;
       const savedTitle = titleValueRef.current;
-      const request = { title: savedTitle, content: savedContent, category: existingCategory };
+      // 保存规范化只作用于落盘副本，编辑缓冲保持原样（不扰动光标）；
+      // 回环等价判定见上方 onApplyNote。
+      const contentToSave = normalizeContentForSave(
+        savedContent,
+        resolveContentSaveOptions(configRef.current),
+      );
+      const request = { title: savedTitle, content: contentToSave, category: existingCategory };
       const note = currentNoteId
         ? await updateNote(currentNoteId, request)
         : await createNote(request);
@@ -626,6 +671,59 @@ export function NotePad({
   // 避免回调依赖 content 导致每次输入都重绑监听
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
+
+  // Ctrl+滚轮缩放便签字号：立即更新本地字号（同步 ref 防连滚丢步），
+  // 配置经防抖后用完整配置回写（便签窗口没有主窗口的设置持久化通道）。
+  const editorActive = mode === "new" && surfaceMode === "pad";
+  const handleSurfaceFontZoom = useCallback((direction: 1 | -1) => {
+    const currentSize = configRef.current?.surfaceFontSize ?? surfaceFontSizeRef.current;
+    const nextSize = clampEditorFontSize(currentSize + direction);
+    if (nextSize === currentSize) return;
+    surfaceFontSizeRef.current = nextSize;
+    setSurfaceFontSize(nextSize);
+    if (!configRef.current) return;
+    const nextConfig = { ...configRef.current, surfaceFontSize: nextSize };
+    configRef.current = nextConfig;
+    if (configSaveTimerRef.current !== undefined) {
+      window.clearTimeout(configSaveTimerRef.current);
+    }
+    configSaveTimerRef.current = window.setTimeout(() => {
+      configSaveTimerRef.current = undefined;
+      void saveConfig(nextConfig).catch((error) => showToast(getErrorMessage(error)));
+    }, 250);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (configSaveTimerRef.current !== undefined) {
+        window.clearTimeout(configSaveTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  useCtrlWheelZoom(
+    contentRef,
+    editorActive,
+    ctrlWheelZoom,
+    handleSurfaceFontZoom,
+    `${surfaceMode}:${mode}`,
+  );
+
+  // 编辑区失焦自动保存：焦点在标题与正文间移动不触发；事件循环结束后以
+  // document.hasFocus() 区分窗口失焦（由窗口 blur/既有守卫处理），避免重复入队。
+  const handleEditorBlur = useCallback((event: FocusEvent<HTMLElement>) => {
+    const nextFocus = event.relatedTarget as Node | null;
+    if (nextFocus && (nextFocus === contentRef.current || nextFocus === titleRef.current)) {
+      return;
+    }
+    window.setTimeout(() => {
+      if (!document.hasFocus() || document.visibilityState === "hidden") return;
+      if (!configRef.current?.autoSaveOnFocusChange) return;
+      if (statusRef.current !== "dirty") return;
+      void handleSaveRef.current({ isAutoSave: true });
+    }, 0);
+  }, []);
 
   const clearPendingTileDrag = useCallback(() => {
     tileDragIntentRef.current = null;
@@ -1048,6 +1146,7 @@ export function NotePad({
                     setTitle(event.target.value);
                     setStatus("dirty");
                   }}
+                  onBlur={(event) => handleEditorBlur(event)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === "ArrowDown") {
                       event.preventDefault();
@@ -1101,7 +1200,10 @@ export function NotePad({
                   onCompositionEnd={(event) =>
                     wikiCompletion.handleCompositionEnd(event.currentTarget)
                   }
-                  onBlur={wikiCompletion.handleBlur}
+                  onBlur={(event) => {
+                    wikiCompletion.handleBlur();
+                    handleEditorBlur(event);
+                  }}
                   placeholder={t("notepad.placeholder.content", { defaultValue: "写点什么……" })}
                   className="w-full flex-1 min-h-0 pb-2 leading-relaxed text-ink-soft font-body placeholder:text-ink-ghost/50"
                   style={{ fontSize: `${surfaceFontSize}px`, tabSize: `var(--tab-indent-size, 2)` }}

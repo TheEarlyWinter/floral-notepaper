@@ -73,6 +73,14 @@ pub struct AppConfig {
     pub render_html_markdown: bool,
     #[serde(default = "super::config::default_split_scroll_sync")]
     pub split_scroll_sync: bool,
+    #[serde(default = "super::config::default_ctrl_wheel_zoom")]
+    pub ctrl_wheel_zoom: bool,
+    #[serde(default)]
+    pub auto_save_on_focus_change: bool,
+    #[serde(default)]
+    pub trim_trailing_whitespace: bool,
+    #[serde(default)]
+    pub insert_final_newline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

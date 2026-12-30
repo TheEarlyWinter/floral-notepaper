@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, type FocusEvent, type MutableRefObject } from "react";
 import type { TFunction } from "i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -11,6 +11,7 @@ import type { AppConfig } from "../settings/types";
 import { reportInstallPreparation } from "../update/api";
 import type { UpdateInstallPrepareRequest } from "../update/types";
 import { hideCurrentWindow } from "../windows/controls";
+import { normalizeContentForSave, resolveContentSaveOptions } from "./contentNormalization";
 import type { SaveState } from "./types";
 
 /**
@@ -110,6 +111,8 @@ export function useNoteSaveQueue({
   // 串行化所有保存请求，避免自动保存与切换触发的保存并发写同一篇笔记
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const pendingCloseRef = useRef(false);
+  const settingsConfigRef = useRef(settingsConfig);
+  settingsConfigRef.current = settingsConfig;
 
   const markDirty = useCallback(() => {
     if (!selectedIdRef.current) return;
@@ -132,6 +135,14 @@ export function useNoteSaveQueue({
       // 保存完成后也只在"仍停留在这篇笔记"时才更新保存状态
       const titleSnapshot = titleValueRef.current;
       const contentSnapshot = contentValueRef.current;
+      // 保存规范化只作用于落盘副本：编辑区缓冲保持原样，光标/选区/撤销栈与
+      // WYSIWYG 块级快照都不受影响；围栏代码块内部行在规范化内受保护。
+      // 落盘后回环的规范化版本由 useNoteState.applyNote 的等价判定识别，
+      // 不会把编辑器整篇重置。
+      const contentToSave = normalizeContentForSave(
+        contentSnapshot,
+        resolveContentSaveOptions(settingsConfigRef.current),
+      );
       const tagsSnapshot = tagsValueRef.current;
       const pinnedSnapshot = pinnedValueRef.current;
       const editRevisionSnapshot = editRevisionRef.current;
@@ -153,7 +164,7 @@ export function useNoteSaveQueue({
       settleSaveState("saving");
       try {
         if (externalFile) {
-          await saveExternalFile(externalFile.filePath, contentSnapshot);
+          await saveExternalFile(externalFile.filePath, contentToSave);
           lastExternalSaveRef.current = Date.now();
           try {
             const mtime = await getFileModifiedTime(externalFile.filePath);
@@ -169,7 +180,7 @@ export function useNoteSaveQueue({
           const category = notesRef.current.find((note) => note.id === id)?.category ?? "";
           const note = await updateNote(id, {
             title: titleSnapshot,
-            content: contentSnapshot,
+            content: contentToSave,
             category,
             tags: tagsSnapshot,
             pinned: pinnedSnapshot,
@@ -198,6 +209,7 @@ export function useNoteSaveQueue({
       saveStateRef,
       selectedIdRef,
       setSaveState,
+      settingsConfigRef,
       tagsValueRef,
       titleValueRef,
     ],
@@ -249,7 +261,9 @@ export function useNoteSaveQueue({
       const autoSaveEnabled = isExternalRef.current
         ? settingsConfig?.externalFileAutoSave
         : settingsConfig?.noteAutoSave;
-      if (autoSaveEnabled) {
+      // 「失焦自动保存」开启时，窗口失焦同样落盘（与编辑区失焦共用同一串行队列）；
+      // 未开启时保持原有按笔记类型自动保存开关的语义不变。
+      if (autoSaveEnabled || settingsConfig?.autoSaveOnFocusChange) {
         void saveCurrentNote();
       }
     }
@@ -259,9 +273,31 @@ export function useNoteSaveQueue({
     isExternalRef,
     saveCurrentNote,
     saveStateRef,
+    settingsConfig?.autoSaveOnFocusChange,
     settingsConfig?.externalFileAutoSave,
     settingsConfig?.noteAutoSave,
   ]);
+
+  /**
+   * 编辑区（源码 textarea / WYSIWYG 编辑面 / 标题框）失焦时自动保存：
+   * 焦点移到编辑面内部（如 WYSIWYG contentEditable 之间）不触发；
+   * 事件循环结束后以 document.hasFocus() 区分「页内焦点转移」与
+   * 「整个窗口失焦」——后者已由上面的 window blur 处理，这里跳过避免重复入队。
+   * 一律走 saveCurrentNote 串行队列，绝不绕过既有竞态锁。
+   */
+  const handleEditorFocusChangeBlur = useCallback(
+    (event: FocusEvent<HTMLElement>) => {
+      const nextFocus = event.relatedTarget as Node | null;
+      if (nextFocus && event.currentTarget.contains(nextFocus)) return;
+      window.setTimeout(() => {
+        if (typeof document !== "undefined" && !document.hasFocus()) return;
+        if (!settingsConfigRef.current?.autoSaveOnFocusChange) return;
+        if (saveStateRef.current !== "dirty") return;
+        void saveCurrentNote();
+      }, 0);
+    },
+    [saveCurrentNote, saveStateRef],
+  );
 
   useEffect(() => {
     const unlisten = listen<UpdateInstallPrepareRequest>("update://prepare-install", (event) => {
@@ -385,5 +421,6 @@ export function useNoteSaveQueue({
     saveQueueRef,
     markDirty,
     saveCurrentNote,
+    handleEditorFocusChangeBlur,
   };
 }
