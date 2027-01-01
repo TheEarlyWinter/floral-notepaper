@@ -242,3 +242,7 @@ npx tauri build --bundles nsis
 本仓库是 [Achilng/floral-notepaper](https://github.com/Achilng/floral-notepaper) 的衍生维护版本，感谢上游项目及其贡献者提供坚实的基础。
 
 本项目依照 [MIT License](LICENSE) 发布。原始版权与许可声明均在仓库中保留。
+
+---
+
+Co-authored with [@TheHakimi](https://github.com/TheHakimi).
